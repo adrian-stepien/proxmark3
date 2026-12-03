@@ -3,6 +3,7 @@ All notable changes to this project will be documented in this file.
 This project uses the changelog in accordance with [keepchangelog](http://keepachangelog.com/). Please use this to write notable changes, which is not the same as git commit log...
 
 ## [unreleased][unreleased]
+- Added PM5 BLE discovery on macOS with `--list-ble` and a one-time scan from `./pm3` when Bluetooth access is already granted (@adrian-stepien)
 - Added native macOS BLE for PM5 with BWM - connect with `-p ble:<name-or-UUID>` (@adrian-stepien)
 - Fixed PSK carrier detection - fc/2 with phase shifts on most bits (e.g. some IDTeck IDs) was taken for fc/3 and `lf idteck demod` failed (@iceman1001)
 - Fixed PM3 LF simulation - PSK fc/2 sims gave no subcarrier when the reader sat near the coil's ~124 kHz resonance; at a configured carrier up to 129 kHz the coil now switches 1.3 - 2 us after the field edge (@iceman1001)
