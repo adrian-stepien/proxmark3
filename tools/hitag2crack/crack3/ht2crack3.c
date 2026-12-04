@@ -339,6 +339,10 @@ int main(int argc, char *argv[]) {
     }
 
     while (getline(&buf, &lenbuf, fp) > 0) {
+        if (numnrar >= NUM_NRAR) {
+            printf("too many nRaR pairs\n");
+            exit(1);
+        }
         buft1 = strchr(buf, ' ');
         if (!buft1) {
             printf("invalid file input on line %u\n", numnrar + 1);
