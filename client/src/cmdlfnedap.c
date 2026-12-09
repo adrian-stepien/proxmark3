@@ -55,18 +55,26 @@ int demodNedap(bool verbose) {
     int ret = PM3_ESOFT;
 
     if (ASKbiphaseDemod(0, 64, 1, 0, false) == PM3_SUCCESS) {
-        while ((size == 0) && ((offset + 128) <= g_DemodBufferLen)) {
+        while ((size == 0) && ((offset + 64) <= g_DemodBufferLen)) {
             available = g_DemodBufferLen - offset;
             start = 0;
             if (preambleSearchEx(g_DemodBuffer + offset, (uint8_t *) preamble, sizeof(preamble), &available, &start, true)) {
                 offset += start;
-                if (((g_DemodBufferLen - offset) >= 128) && (bits_to_array(g_DemodBuffer + offset, 128, data) == PM3_SUCCESS)) {
+                available = g_DemodBufferLen - offset;
+                const uint8_t *bits = g_DemodBuffer + offset;
+                if ((available >= 128) && (bits_to_array(bits, 128, data) == PM3_SUCCESS)) {
                     if (nedap_xs_identity_valid(data, sizeof(data))) {
                         size = 128;
                     } else if (nedap_xs_identity_valid(data, 8) && nedap_xs_identity_valid(data + 8, 8)) {
                         // A repeated short frame distinguishes it from a truncated long frame.
                         size = 64;
                     }
+                }
+                // The next preamble can confirm a short frame before the next frame is complete.
+                if ((size == 0) && (available >= 64 + sizeof(preamble)) &&
+                        (memcmp(bits + 64, preamble, sizeof(preamble)) == 0) &&
+                        (bits_to_array(bits, 64, data) == PM3_SUCCESS) && nedap_xs_identity_valid(data, 8)) {
+                    size = 64;
                 }
                 if (size == 0) {
                     offset++;
