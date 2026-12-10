@@ -51,6 +51,11 @@ jobs:
       - name: Test
         run: make check
 
+      - name: Build PM5 BWM bootrom
+        env:
+          CROSS_LDFLAGS: -Wl,--print-memory-usage
+        run: make -j$((`nproc` + 1)) bootrom PLATFORM=PM5 PLATFORM_EXTRAS=BWM
+
   ubuntu-make-btaddon:
     runs-on: ubuntu-latest
 
