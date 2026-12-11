@@ -106,8 +106,8 @@ exec             Executes EMV contactless transaction
 genac            Generate ApplicationCryptogram
 gpo              Execute GetProcessingOptions
 intauth          Internal authentication
-pse              Execute PPSE. It selects 2PAY.SYS.DDF01 or 1PAY.SYS.DDF01 directory
-reader           Act like an EMV reader
+pse              Select a payment directory or list its contactless applications
+reader           Read an application on a card
 readrec          Read files from card
 roca             Extract public keys and run ROCA test
 scan             Scan EMV card and save it contents to json file for emulator
@@ -124,6 +124,8 @@ All main commands are parts of EMV specification. Commands than not described th
 For contactless reads, `emv reader` tries PPSE applications in priority order. If none can be selected, it can fall back to the PSE. When that succeeds after a rejected SELECT, the warning shows both AIDs and the rejection status.
 
 `emv reader --aid A0000000041010 --select-only` selects the specified AID and stops before GET PROCESSING OPTIONS (GPO). Omit `--select-only` to continue reading that application.
+
+`emv reader` reports GPO failures and identifies missing records by SFI and record number. `No separate records advertised` means the Application File Locator (AFL) is empty or missing.
 
 `emv reader` strips the trailing `F` from odd-length PANs. Use `-v` to see the individual Track 1 and Track 2 fields.
 

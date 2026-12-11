@@ -356,7 +356,7 @@ int EMVExchange(Iso7816CommandChannel channel, bool LeaveFieldON, sAPDU_t apdu, 
     int res = Iso7816Exchange(channel, LeaveFieldON, apdu, Result, MaxResultLen, ResultLen, sw);
     // add to tlv tree
     if ((res == PM3_SUCCESS) && tlv) {
-        struct tlvdb *t = tlvdb_parse_multi(Result, *ResultLen);
+        struct tlvdb *t = tlvdb_parse_emv(Result, *ResultLen);
         tlvdb_add(tlv, t);
     }
     return res;
@@ -611,7 +611,8 @@ typedef enum {
     EMV_PROBE_APPLICATIONS,
 } emv_directory_mode_t;
 
-static int emv_directory_candidates(Iso7816CommandChannel channel, emv_directory_mode_t mode, bool ppse, bool decode_tlv, struct tlvdb *entry,
+static int emv_directory_candidates(Iso7816CommandChannel channel, emv_directory_mode_t mode, bool ppse,
+                                    bool decode_tlv, struct tlvdb *entry,
                                     emv_application_t **apps, emv_select_rejection_t *rejection) {
     bool found = false;
     for (; entry; entry = tlvdb_find_next(entry, 0x61)) {
@@ -844,6 +845,34 @@ const emv_application_t *EMVChooseApplication(Iso7816CommandChannel channel, con
     return selected;
 }
 
+emv_context_t EMVApplicationContext(Iso7816CommandChannel channel, const emv_application_t *app) {
+    if (channel == CC_CONTACT)
+        return EMV_CONTEXT_CONTACT;
+    if (channel != CC_CONTACTLESS || !app->from_ppse)
+        return EMV_CONTEXT_UNKNOWN;
+
+    // Book B v2.12, section 3.3.2.5 C: an absent or zero Kernel ID uses the ADF Name.
+    if (!app->has_kernel_id || (app->kernel_id_len == 1 && app->kernel_id[0] == 0)) {
+        enum CardPSVendor vendor = GetCardPSVendor(app->aid, app->aid_len);
+        if (vendor == CV_MASTERCARD)
+            return EMV_CONTEXT_KERNEL_2;
+        if (vendor == CV_VISA)
+            return EMV_CONTEXT_KERNEL_3;
+        return EMV_CONTEXT_UNKNOWN;
+    }
+
+    if (!app->kernel_id_len)
+        return EMV_CONTEXT_UNKNOWN;
+    switch (app->kernel_id[0]) {
+        case 0x02:
+            return EMV_CONTEXT_KERNEL_2;
+        case 0x03:
+            return EMV_CONTEXT_KERNEL_3;
+        default:
+            return EMV_CONTEXT_UNKNOWN;
+    }
+}
+
 int EMVSelectApplication(Iso7816CommandChannel channel, const emv_application_t *apps, uint8_t *AID, size_t *AIDlen) {
     const emv_application_t *selected = EMVChooseApplication(channel, apps);
     *AIDlen = 0;
@@ -855,17 +884,190 @@ int EMVSelectApplication(Iso7816CommandChannel channel, const emv_application_t 
     return PM3_SUCCESS;
 }
 
-int EMVGPO(Iso7816CommandChannel channel, bool LeaveFieldON, uint8_t *PDOL, size_t PDOLLen, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb *tlv) {
-    return EMVExchangeEx(channel, false, LeaveFieldON, (sAPDU_t) {0x80, 0xa8, 0x00, 0x00, PDOLLen, PDOL}, true, Result, MaxResultLen, ResultLen, sw, tlv);
+#define EMV_AIP_LEN 2
+#define EMV_AFL_ENTRY_LEN 4
+#define EMV_AFL_MAX_LEN 252
+#define EMV_SFI_SHIFT 3
+#define EMV_AFL_SFI_RESERVED_MASK 0x07
+#define EMV_AFL_SFI_MAX 30
+
+// Book 3 v4.4, section 10.2 and Annex A (tag 94).
+// https://www.emvco.com/specifications/book-3-application-specification-2/
+bool EMVAflNext(const struct tlv *afl, size_t *offset, emv_afl_entry_t *entry) {
+    if (!afl || *offset > afl->len || afl->len - *offset < EMV_AFL_ENTRY_LEN)
+        return false;
+
+    const uint8_t *data = afl->value + *offset;
+    *entry = (emv_afl_entry_t) {
+        .sfi = data[0] >> EMV_SFI_SHIFT,
+        .first_record = data[1],
+        .last_record = data[2],
+        .oda_records = data[3],
+    };
+    *offset += EMV_AFL_ENTRY_LEN;
+    return true;
+}
+
+static bool emv_valid_afl(const struct tlv *afl, Iso7816CommandChannel channel) {
+    if (!afl || !afl->len) {
+        if (channel == CC_CONTACT)
+            PrintAndLogEx(FAILED, "Contact GPO response has no AFL records");
+        return channel != CC_CONTACT;
+    }
+    if (afl->len > EMV_AFL_MAX_LEN || afl->len % EMV_AFL_ENTRY_LEN) {
+        PrintAndLogEx(FAILED, "Invalid AFL length (%zu bytes)", afl->len);
+        return false;
+    }
+
+    size_t offset = 0;
+    emv_afl_entry_t entry;
+    while (EMVAflNext(afl, &offset, &entry)) {
+        const char *error = NULL;
+        if (afl->value[offset - EMV_AFL_ENTRY_LEN] & EMV_AFL_SFI_RESERVED_MASK)
+            error = "reserved SFI bits are set";
+        else if (entry.sfi == 0 || entry.sfi > EMV_AFL_SFI_MAX)
+            error = "SFI is outside 1-30";
+        else if (entry.first_record == 0 || entry.first_record > entry.last_record)
+            error = "record range is invalid";
+        else if (entry.oda_records > entry.last_record - entry.first_record + 1)
+            error = "ODA count exceeds the record range";
+        if (error) {
+            PrintAndLogEx(FAILED, "AFL entry %zu (SFI %u, records %u-%u): %s",
+                          offset / EMV_AFL_ENTRY_LEN, entry.sfi, entry.first_record, entry.last_record, error);
+            return false;
+        }
+
+        size_t previous_offset = 0;
+        emv_afl_entry_t previous;
+        while (previous_offset < offset - EMV_AFL_ENTRY_LEN && EMVAflNext(afl, &previous_offset, &previous)) {
+            if (entry.sfi == previous.sfi && entry.first_record <= previous.last_record &&
+                    previous.first_record <= entry.last_record) {
+                PrintAndLogEx(WARNING, "AFL entries %zu and %zu overlap (SFI %u)",
+                              previous_offset / EMV_AFL_ENTRY_LEN, offset / EMV_AFL_ENTRY_LEN, entry.sfi);
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+const struct tlv *EMVGPOField(const struct tlvdb *gpo, tlv_tag_t tag) {
+    const struct tlv *format = tlvdb_get_tlv(gpo);
+    if (!format)
+        return NULL;
+
+    struct tlvdb *fields = format->tag == 0x80 ? tlvdb_elm_get_next(gpo) : tlvdb_elm_get_children(gpo);
+    return tlvdb_get_tlv(tlvdb_find(fields, tag));
+}
+
+bool EMVCheckGPOContext(const struct tlvdb *gpo, emv_context_t context) {
+    // Book C-2, section 6.5.3, S3.13: the AFL must be nonempty.
+    if (context == EMV_CONTEXT_KERNEL_2) {
+        const struct tlv *afl = EMVGPOField(gpo, 0x94);
+        if (!afl || !afl->len) {
+            PrintAndLogEx(FAILED, "Kernel 2 GPO requires a nonempty AFL (94)");
+            return false;
+        }
+    }
+    return true;
+}
+
+int EMVDecodeGPO(Iso7816CommandChannel channel, const uint8_t *data, size_t len, struct tlvdb **response) {
+    *response = NULL;
+    struct tlvdb *db = tlvdb_parse_emv(data, len);
+    if (!db)
+        return PM3_EWRONGANSWER;
+
+    const struct tlv *format = tlvdb_get_tlv(db);
+    int res = PM3_EWRONGANSWER;
+    // Book 3 v4.4, section 6.5.8.4: format 1 is AIP followed by AFL.
+    if (format->tag == 0x80 && format->len >= EMV_AIP_LEN) {
+        const struct tlv afl = {0x94, format->len - EMV_AIP_LEN, format->value + EMV_AIP_LEN};
+        if (emv_valid_afl(&afl, channel)) {
+            struct tlvdb *aip = tlvdb_fixed(0x82, EMV_AIP_LEN, format->value);
+            struct tlvdb *afl_node = afl.len ? tlvdb_fixed(afl.tag, afl.len, afl.value) : NULL;
+            tlvdb_add(db, aip);
+            tlvdb_add(db, afl_node);
+            res = (aip && (!afl.len || afl_node)) ? PM3_SUCCESS : PM3_EMALLOC;
+        }
+    } else if (format->tag == 0x77) {
+        struct tlvdb *fields = tlvdb_elm_get_children(db);
+        struct tlvdb *aip_field = tlvdb_find(fields, 0x82);
+        struct tlvdb *afl_field = tlvdb_find(fields, 0x94);
+        const struct tlv *aip = tlvdb_get_tlv(aip_field);
+        const struct tlv *afl = tlvdb_get_tlv(afl_field);
+        // Book 3 v4.4, section 10.2: primitive data objects must be unique.
+        if (aip && aip->len == EMV_AIP_LEN && emv_valid_afl(afl, channel) &&
+                !tlvdb_find_next(aip_field, 0x82) && !tlvdb_find_next(afl_field, 0x94))
+            res = PM3_SUCCESS;
+    }
+
+    if (res != PM3_SUCCESS) {
+        tlvdb_free(db);
+        return res;
+    }
+    *response = db;
+    return PM3_SUCCESS;
+}
+
+int EMVGPO(Iso7816CommandChannel channel, bool LeaveFieldON, uint8_t *PDOL, size_t PDOLLen, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb **response) {
+    *response = NULL;
+    if (PDOLLen > UINT8_MAX) {
+        *ResultLen = 0;
+        if (sw)
+            *sw = 0;
+        PrintAndLogEx(FAILED, "GPO command data exceeds the 255-byte APDU limit (%zu bytes)", PDOLLen);
+        return PM3_EINVARG;
+    }
+    uint16_t status = 0;
+    int res = EMVExchangeEx(channel, false, LeaveFieldON, (sAPDU_t) {0x80, 0xa8, 0x00, 0x00, PDOLLen, PDOL}, true, Result, MaxResultLen, ResultLen, &status, NULL);
+    if (sw)
+        *sw = status;
+    res = EMVResponseStatus(res, status);
+    if (res != PM3_SUCCESS)
+        return res;
+
+    return EMVDecodeGPO(channel, Result, *ResultLen, response);
 }
 
 int EMVReadRecord(Iso7816CommandChannel channel, bool LeaveFieldON, uint8_t SFI, uint8_t SFIrec, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb *tlv) {
-    int res = EMVExchangeEx(channel, false, LeaveFieldON, (sAPDU_t) {0x00, 0xb2, SFIrec, (SFI << 3) | 0x04, 0, NULL}, true, Result, MaxResultLen, ResultLen, sw, tlv);
-    if (*sw == 0x6700 || *sw == 0x6f00) {
+    // Book 3 v4.4, Table 22: P2 indicates that P1 is a record number.
+    const uint8_t read_record_sfi = 0x04;
+    sAPDU_t apdu = {0x00, 0xb2, SFIrec, (SFI << EMV_SFI_SHIFT) | read_record_sfi, 0, NULL};
+
+    uint16_t status = 0;
+    int res = EMVExchangeEx(channel, false, LeaveFieldON, apdu, true, Result, MaxResultLen, ResultLen, &status, tlv);
+    if (EMVResponseStatus(res, status) == PM3_EAPDU_FAIL && (status == 0x6700 || status == 0x6f00)) {
         PrintAndLogEx(INFO, ">>> trying to reissue command without Le...");
-        res = EMVExchangeEx(channel, false, LeaveFieldON, (sAPDU_t) {0x00, 0xb2, SFIrec, (SFI << 3) | 0x04, 0, NULL}, false, Result, MaxResultLen, ResultLen, sw, tlv);
+        res = EMVExchangeEx(channel, false, LeaveFieldON, apdu, false, Result, MaxResultLen, ResultLen, &status, tlv);
     }
-    return res;
+    if (sw)
+        *sw = status;
+    return EMVResponseStatus(res, status);
+}
+
+// Book 3 v4.4, section 6.5.11.4 defines tag 70 for SFIs 1–10.
+// https://www.emvco.com/specifications/book-3-application-specification-2/
+int EMVDecodeApplicationRecord(uint8_t sfi, const uint8_t *data, size_t len, struct tlvdb **record) {
+    *record = NULL;
+    if (!data || !len)
+        return PM3_EWRONGANSWER;
+    if (sfi > 10)
+        return PM3_SUCCESS;
+
+    struct tlvdb *db = tlvdb_parse_emv(data, len);
+    if (!db || tlvdb_get_tlv(db)->tag != 0x70 || !tlvdb_elm_get_children(db)) {
+        tlvdb_free(db);
+        return PM3_EWRONGANSWER;
+    }
+
+    *record = db;
+    return PM3_SUCCESS;
+}
+
+struct tlvdb *EMVApplicationFCIFields(struct tlvdb *fci) {
+    struct tlvdb *properties = tlvdb_find_path(fci, (tlv_tag_t[]) {0x6f, 0xa5, 0});
+    return properties ? tlvdb_elm_get_children(properties) : NULL;
 }
 
 int EMVGetData(Iso7816CommandChannel channel, bool LeaveFieldON, uint16_t foo, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb *tlv) {

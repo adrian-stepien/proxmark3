@@ -27,6 +27,7 @@
 #include "iso7816/apduinfo.h"
 #include "iso7816/iso7816core.h"
 #include "emv_pki.h"
+#include "emv_tags.h"
 
 typedef enum TransactionType {
     TT_MSD,
@@ -107,11 +108,27 @@ int EMVResponseStatus(int res, uint16_t sw);
 int EMVSelect(Iso7816CommandChannel channel, bool ActivateField, bool LeaveFieldON, uint8_t *AID, size_t AIDLen, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb *tlv);
 // select application
 const emv_application_t *EMVChooseApplication(Iso7816CommandChannel channel, const emv_application_t *apps);
+emv_context_t EMVApplicationContext(Iso7816CommandChannel channel, const emv_application_t *app);
 const struct tlv *EMVApplicationName(const struct tlvdb *fci);
 int EMVSelectApplication(Iso7816CommandChannel channel, const emv_application_t *apps, uint8_t *AID, size_t *AIDlen);
+typedef struct {
+    uint8_t sfi;
+    uint8_t first_record;
+    uint8_t last_record;
+    uint8_t oda_records;
+} emv_afl_entry_t;
+
+bool EMVAflNext(const struct tlv *afl, size_t *offset, emv_afl_entry_t *entry);
 // Get Processing Options
-int EMVGPO(Iso7816CommandChannel channel, bool LeaveFieldON, uint8_t *PDOL, size_t PDOLLen, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb *tlv);
+const struct tlv *EMVGPOField(const struct tlvdb *gpo, tlv_tag_t tag);
+bool EMVCheckGPOContext(const struct tlvdb *gpo, emv_context_t context);
+int EMVDecodeGPO(Iso7816CommandChannel channel, const uint8_t *data, size_t len, struct tlvdb **response);
+int EMVGPO(Iso7816CommandChannel channel, bool LeaveFieldON, uint8_t *PDOL, size_t PDOLLen, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb **response);
 int EMVReadRecord(Iso7816CommandChannel channel, bool LeaveFieldON, uint8_t SFI, uint8_t SFIrec, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb *tlv);
+
+int EMVDecodeApplicationRecord(uint8_t sfi, const uint8_t *data, size_t len, struct tlvdb **record);
+
+struct tlvdb *EMVApplicationFCIFields(struct tlvdb *fci);
 
 // Emv override get data
 int EMVGetData(Iso7816CommandChannel channel, bool LeaveFieldON, uint16_t foo, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb *tlv);

@@ -52,6 +52,13 @@ enum {
     EMV_CDOL2 = 0x8d,
 };
 
+typedef enum {
+    EMV_CONTEXT_UNKNOWN,
+    EMV_CONTEXT_CONTACT,
+    EMV_CONTEXT_KERNEL_2,
+    EMV_CONTEXT_KERNEL_3,
+} emv_context_t;
+
 void emv_print_registered_data(const struct tlv *data, const char *source);
 bool emv_tag_dump(const struct tlv *tlv, int level);
 const char *emv_get_tag_name(const struct tlv *tlv);
