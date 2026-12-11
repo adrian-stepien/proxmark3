@@ -2528,6 +2528,27 @@ static int CmdEMVList(const char *Cmd) {
     return CmdTraceListAlias(Cmd, "emv", "7816");
 }
 
+static int emv_test_dol(void) {
+    // A 128-byte field must not consume the next tag as a BER length.
+    static const uint8_t fields[] = {0x9f, 0x4e, 0x80, 0x9f, 0x02, 3, 0x5a, 4};
+    static const uint8_t amount[] = {0, 0, 0, 0, 1, 0};
+    static const uint8_t digits[] = {0x12, 0x3f};
+    static const uint8_t expected[] = {0, 1, 0, 0x12, 0x3f, 0xff, 0xff};
+    const struct tlv dol = {EMV_PDOL, sizeof(fields), fields};
+    struct tlvdb *values = tlvdb_fixed(0x9f02, sizeof(amount), amount);
+    if (!values)
+        return PM3_EMALLOC;
+    tlvdb_change_or_add_node(values, 0x5a, sizeof(digits), digits);
+
+    struct tlv *data = dol_process(&dol, values, 0x83);
+    tlvdb_free(values);
+    bool valid = data && data->len == 128 + sizeof(expected) &&
+                 !memcmp(data->value + 128, expected, sizeof(expected));
+    free(data);
+    PrintAndLogEx(valid ? SUCCESS : FAILED, "EMV DOL lengths and padding %s", valid ? "passed" : "failed");
+    return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
 static int CmdEMVTest(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "emv test",
@@ -2548,6 +2569,9 @@ static int CmdEMVTest(const char *Cmd) {
     bool runSlowTests = arg_get_lit(ctx, 2);
     CLIParserFree(ctx);
 
+    int res = emv_test_dol();
+    if (res != PM3_SUCCESS)
+        return res;
     return ExecuteCryptoTests(true, ignoreTimeTest, runSlowTests);
 }
 
