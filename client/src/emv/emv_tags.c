@@ -749,6 +749,35 @@ static void emv_tag_dump_cvm_list(const struct tlv *tlv, const struct emv_tag *t
     }
 }
 
+void emv_print_registered_data(const struct tlv *data, const char *source) {
+    if (!data || !data->len)
+        return;
+
+    // Book B v2.12, 3.3.1.2: a bad length invalidates the whole 9F0A instance.
+    for (size_t i = 0; i < data->len;) {
+        if (data->len - i < 3 || data->value[i + 2] > data->len - i - 3) {
+            PrintAndLogEx(WARNING, "Ignoring malformed registered data (9F0A, %s)", source);
+            return;
+        }
+        i += 3 + data->value[i + 2];
+    }
+
+    PrintAndLogEx(INFO, "Registered data (9F0A, %s)", source);
+    for (size_t i = 0; i < data->len;) {
+        uint16_t id = MemBeToUint2byte(data->value + i);
+        size_t len = data->value[i + 2];
+        const uint8_t *value = data->value + i + 3;
+        // Cards Standardisation Volume, Book 2 v7.5, 3.2: EEA product identification.
+        static const char *const products[] = {NULL, "Debit", "Credit", "Commercial", "Prepaid"};
+        if (id == 1 && len >= 1 && len <= 5 && value[0] > 0 && value[0] < ARRAYLEN(products) &&
+                !memcmp(value + 1, (const uint8_t[4]) {0}, len - 1))
+            PrintAndLogEx(INFO, "  %04X  EEA product: " _YELLOW_("%s"), id, products[value[0]]);
+        else
+            PrintAndLogEx(INFO, "  %04X  %s", id, len ? sprint_hex_inrow(value, len) : "(empty)");
+        i += 3 + len;
+    }
+}
+
 static void emv_tag_dump_afl(const struct tlv *tlv, const struct emv_tag *tag, int level) {
     if (tlv->len < 4 || tlv->len % 4) {
         PrintAndLogEx(INFO, "%*s    INVALID!", (level * 4), " ");

@@ -117,7 +117,13 @@ select           Select applet
 
 All main commands are parts of EMV specification. Commands than not described there:
 
+`emv pse --summary` activates the card and lists the AIDs, labels, priorities and kernel IDs advertised in the PPSE. You cannot use `--summary` with the PSE (`-1`).
+
 `emv search -s` activates the card and lists the applications that accept SELECT. It retries the same AID once after a timeout, a card exchange error or a short reply. If the card rejects SELECT, the search continues with the next AID.
+
+For contactless reads, `emv reader` tries PPSE applications in priority order. If none can be selected, it can fall back to the PSE. When that succeeds after a rejected SELECT, the warning shows both AIDs and the rejection status.
+
+`emv reader --aid A0000000041010 --select-only` selects the specified AID and stops before GET PROCESSING OPTIONS (GPO). Omit `--select-only` to continue reading that application.
 
 `emv reader -v` checks each transaction log record against the log format (`9F4F`). If a record is too short, the reader reports its number and skips it.
 

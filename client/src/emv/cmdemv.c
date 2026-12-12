@@ -45,6 +45,14 @@
 
 static int CmdHelp(const char *Cmd);
 
+static const char *emv_format_reply_status(uint16_t sw, char *text, size_t size) {
+    if (!sw)
+        return "no status word";
+
+    snprintf(text, size, "status %04X", sw);
+    return text;
+}
+
 #define TLV_ADD(tag, value)( tlvdb_change_or_add_node(tlvRoot, tag, sizeof(value) - 1, (const unsigned char *)value) )
 
 static int emv_transaction_date(uint8_t date[3]) {
@@ -218,30 +226,6 @@ static void emv_print_log_record(const struct tlvdb *record) {
     }
 }
 
-static int emv_extract_log_info(uint8_t *response, size_t reslen, uint8_t *lid,  uint8_t *lrecs) {
-
-    struct tlvdb *t = tlvdb_parse_multi(response, reslen);
-    if (t == NULL) {
-        PrintAndLogEx(INFO, "root null");
-        return PM3_EINVARG;
-    }
-
-    int res = PM3_ESOFT;
-    struct tlvdb *logs = tlvdb_find_full(t, 0x9F4D);
-    if (logs != NULL) {
-        const struct tlv *tlv = tlvdb_get_tlv(logs);
-        if (tlv->len == 2) {
-            *lid = tlv->value[0];
-            *lrecs = tlv->value[1];
-            PrintAndLogEx(DEBUG, "Logs EMV...  SFI %u Records # %u", *lid, *lrecs);
-            res = PM3_SUCCESS;
-        }
-    }
-
-    tlvdb_free(t);
-    return res;
-}
-
 static int emv_parse_track1(const uint8_t *d, size_t n, bool verbose) {
     if (d == NULL || n < 10) {
         return PM3_EINVARG;
@@ -359,13 +343,7 @@ static int emv_parse_track2(const uint8_t *d, size_t n, bool verbose) {
     return PM3_SUCCESS;
 }
 
-static int emv_parse_card_details(uint8_t *response, size_t reslen, bool verbose) {
-
-    struct tlvdb *root = tlvdb_parse_multi(response, reslen);
-    if (root == NULL) {
-        return PM3_EINVARG;
-    }
-
+static void emv_print_card_details(struct tlvdb *root, bool verbose) {
     // extract application preferred name
     struct tlvdb *prefname_full = tlvdb_find_full(root, 0x9F12);
     if (prefname_full != NULL) {
@@ -539,8 +517,14 @@ static int emv_parse_card_details(uint8_t *response, size_t reslen, bool verbose
         }
     }
 
-    tlvdb_free(root);
-    return PM3_SUCCESS;
+}
+
+static void emv_parse_card_details(const uint8_t *data, size_t len, bool verbose) {
+    struct tlvdb *record = tlvdb_parse_multi(data, len);
+    if (record) {
+        emv_print_card_details(record, verbose);
+        tlvdb_free(record);
+    }
 }
 
 // Resolve --t0 / --t1 for the contact interface. The ARM switches a card
@@ -798,21 +782,24 @@ static int CmdEMVPPSE(const char *Cmd) {
 
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "emv pse",
-                  "Executes PSE/PPSE select command. It returns list of applet on the card:\n",
-                  "emv pse -s1   -> select, get pse\n"
-                  "emv pse -st2  -> select, get ppse, show result in TLV\n");
+                  "Select a payment directory and show the response status.\n"
+                  "Use -s to activate the card first. --summary activates it automatically.",
+                  "emv pse --summary -> list applications advertised in the PPSE\n"
+                  "emv pse -st       -> decode the PPSE response\n"
+                  "emv pse -s1       -> select the PSE");
 
     void *argtable[] = {
         arg_param_begin,
-        arg_lit0("s",  "select",  "Activate field and select card"),
-        arg_lit0("k",  "keep",    "Keep field ON for next command"),
-        arg_lit0("1",  "pse",     "PSE (1PAY.SYS.DDF01) mode"),
-        arg_lit0("2",  "ppse",    "PPSE (2PAY.SYS.DDF01) mode (def)"),
+        arg_lit0("s",  "select",  "Activate the field and select the card"),
+        arg_lit0("k",  "keep",    "Keep the field on for the next command"),
+        arg_lit0("1",  "pse",     "Select the PSE (1PAY.SYS.DDF01)"),
+        arg_lit0("2",  "ppse",    "Select the PPSE (2PAY.SYS.DDF01, default)"),
         arg_lit0("a",  "apdu",    "Show APDU requests and responses"),
-        arg_lit0("t",  "tlv",     "TLV decode results of selected applets"),
-        arg_lit0("w",  "wired",   "Send data via contact (iso7816) interface. (def: Contactless interface)"),
-        arg_lit0(NULL, "t0", "use protocol T=0 on the contact interface (default)"),
-        arg_lit0(NULL, "t1", "use protocol T=1 on the contact interface"),
+        arg_lit0("t",  "tlv",     "Decode TLV fields in the directory response"),
+        arg_lit0("w",  "wired",   "Use contact mode (contactless by default)"),
+        arg_lit0(NULL, "t0",      "Use T=0 on the contact interface (default)"),
+        arg_lit0(NULL, "t1",      "Use T=1 on the contact interface"),
+        arg_lit0(NULL, "summary", "List advertised applications (PPSE only)"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -836,31 +823,53 @@ static int CmdEMVPPSE(const char *Cmd) {
     Iso7816PrintChannel(channel);
     bool use_t0 = arg_get_lit(ctx, 8);
     bool use_t1 = arg_get_lit(ctx, 9);
+    bool summary = arg_get_lit(ctx, 10);
     CLIParserFree(ctx);
+
+    if (summary && PSENum != 2) {
+        PrintAndLogEx(FAILED, "--summary requires PPSE (-2)");
+        return PM3_EINVARG;
+    }
 
     if (emv_set_protocol(use_t0, use_t1, channel) != PM3_SUCCESS) {
         return PM3_EINVARG;
     }
 
+    bool old_logging = GetAPDULogging();
     SetAPDULogging(show_apdu);
 
     // exec
     uint8_t buf[APDU_RES_LEN] = {0};
     size_t len = 0;
     uint16_t sw = 0;
-    int res = EMVSelectPSE(channel, activateField, leaveSignalON, PSENum, buf, sizeof(buf), &len, &sw);
+    int res = EMVSelectPSE(channel, activateField || summary, leaveSignalON, PSENum, buf, sizeof(buf), &len, &sw);
 
     if (sw)
         PrintAndLogEx(INFO, "APDU response status: %04x - %s", sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
 
-    if (res)
+    SetAPDULogging(old_logging);
+    if (res) {
+        if (!sw)
+            PrintAndLogEx(FAILED, "No answer from card ( %d )", res);
         return res;
+    }
 
-    if (decodeTLV)
-        TLVPrintFromBuffer(buf, len);
+    if (!decodeTLV && !summary)
+        return PM3_SUCCESS;
 
-    SetAPDULogging(false);
-    return PM3_SUCCESS;
+    struct tlvdb *directory = tlvdb_parse_emv(buf, len);
+    if (!directory) {
+        PrintAndLogEx(FAILED, "Invalid %s directory response", PSENum == 1 ? "PSE" : "PPSE");
+        return PM3_EWRONGANSWER;
+    }
+    if (decodeTLV) {
+        PrintAndLogEx(INFO, "-------------------- " _CYAN_("TLV decoded") " --------------------");
+        TLVPrintFromTLV(directory);
+    }
+    if (summary)
+        res = EMVPrintPPSEApplications(directory);
+    tlvdb_free(directory);
+    return res;
 }
 
 static int CmdEMVGPO(const char *Cmd) {
@@ -1616,7 +1625,7 @@ static int CmdEMVExec(const char *Cmd) {
         // check PPSE and select application id
         if (!res) {
             EMVPrintApplications(apps);
-            EMVSelectApplication(apps, AID, &AIDlen);
+            EMVSelectApplication(channel, apps, AID, &AIDlen);
         }
     }
 
@@ -1630,7 +1639,7 @@ static int CmdEMVExec(const char *Cmd) {
 
         // check search and select application id
         EMVPrintApplications(apps);
-        EMVSelectApplication(apps, AID, &AIDlen);
+        EMVSelectApplication(channel, apps, AID, &AIDlen);
     }
 
     // Init TLV tree
@@ -2384,7 +2393,7 @@ static int CmdEMVScan(const char *Cmd) {
 
     // EMV SELECT application
     SetAPDULogging(show_apdu);
-    const emv_application_t *selected = EMVChooseApplication(apps);
+    const emv_application_t *selected = EMVChooseApplication(channel, apps);
     if (!selected) {
         PrintAndLogEx(INFO, "Can't select AID. EMV AID not found, exiting...");
         res = PM3_ENODATA;
@@ -2701,14 +2710,14 @@ static int emv_test_scan(void) {
     json_t *root = json_object();
     if (!root)
         return PM3_EMALLOC;
-    const emv_application_t *app = EMVChooseApplication(&first);
+    const emv_application_t *app = EMVChooseApplication(CC_CONTACTLESS, &first);
     bool valid = app == &second && emv_scan_save_application(root, app) == PM3_SUCCESS;
     const char *aid = json_string_value(json_path_get(root, "$.Application.AID"));
     const char *kernel = json_string_value(json_path_get(root, "$.Application.KernelID"));
     valid = valid && aid && !strcmp(aid, "F0 00 00 00 02") && kernel && !strcmp(kernel, "03");
     first.next = NULL;
     second.next = &first;
-    valid = valid && EMVChooseApplication(&second) == &second;
+    valid = valid && EMVChooseApplication(CC_CONTACTLESS, &second) == &second;
     second.has_kernel_id = false;
     second.kernel_id_len = 0;
     valid = valid && emv_scan_save_application(root, &second) == PM3_SUCCESS &&
@@ -2806,6 +2815,59 @@ static int emv_test_log_record(void) {
     return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
 }
 
+static int emv_test_ppse_padding(void) {
+    static const uint8_t response[] = {
+        0x6f, 0x0f, 0x00, 0xa5, 0x0c, 0xbf, 0x0c, 0x09,
+        0x61, 0x07, 0x4f, 0x05, 0xa0, 0x00, 0x00, 0x00, 0x03
+    };
+    struct tlvdb *directory = tlvdb_parse_emv(response, sizeof(response));
+    const struct tlv *aid = tlvdb_get(directory, 0x4f, NULL);
+    bool valid = EMVDirectoryMatches(directory, 2) && aid && aid->len == 5 &&
+                 !memcmp(aid->value, response + sizeof(response) - 5, 5);
+    tlvdb_free(directory);
+    PrintAndLogEx(valid ? SUCCESS : FAILED, "EMV PPSE padding %s", valid ? "passed" : "failed");
+    return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
+static int emv_test_application_priority(void) {
+    emv_application_t second = {.priority = 1, .has_priority = true};
+    emv_application_t first = {.next = &second, .priority = 2, .has_priority = true};
+    bool valid = EMVChooseApplication(CC_CONTACTLESS, &first) == &second;
+
+    // Equal ranks keep directory order, including unranked contactless entries.
+    first.priority = 1;
+    valid = valid && EMVChooseApplication(CC_CONTACTLESS, &first) == &first;
+    first.priority = 0;
+    second.priority = 15;
+    valid = valid && EMVChooseApplication(CC_CONTACTLESS, &first) == &first;
+
+    first.priority = 0x81;
+    second.priority = 2;
+    valid = valid && EMVChooseApplication(CC_CONTACTLESS, &first) == &first &&
+            EMVChooseApplication(CC_CONTACT, &first) == &second;
+    first.next = NULL;
+    valid = valid && !EMVChooseApplication(CC_CONTACT, &first);
+
+    PrintAndLogEx(valid ? SUCCESS : FAILED, "EMV application priority %s", valid ? "passed" : "failed");
+    return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
+static bool emv_reader_take_application(Iso7816CommandChannel channel, emv_application_t **apps, emv_application_t *selected) {
+    const emv_application_t *app = EMVChooseApplication(channel, *apps);
+    if (!app)
+        return false;
+
+    emv_application_t **link = apps;
+    while (*link != app)
+        link = &(*link)->next;
+    emv_application_t *node = *link;
+    *link = node->next;
+    *selected = *node;
+    selected->next = NULL;
+    free(node);
+    return true;
+}
+
 static int CmdEMVTest(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "emv test",
@@ -2839,6 +2901,12 @@ static int CmdEMVTest(const char *Cmd) {
     if (res != PM3_SUCCESS)
         return res;
     res = emv_test_log_record();
+    if (res != PM3_SUCCESS)
+        return res;
+    res = emv_test_ppse_padding();
+    if (res != PM3_SUCCESS)
+        return res;
+    res = emv_test_application_priority();
     if (res != PM3_SUCCESS)
         return res;
     return ExecuteCryptoTests(true, ignoreTimeTest, runSlowTests);
@@ -2930,7 +2998,7 @@ static int CmdEMVRoca(const char *Cmd) {
 
     // EMV SELECT application
     SetAPDULogging(false);
-    EMVSelectApplication(apps, AID, &AIDlen);
+    EMVSelectApplication(channel, apps, AID, &AIDlen);
 
     EMVFreeApplications(apps);
 
@@ -3127,6 +3195,114 @@ out:
     return ret;
 }
 
+static int emv_reader_select(Iso7816CommandChannel channel, bool activate, emv_application_t *app,
+                             struct tlvdb **fci, uint16_t *sw, bool explicit_aid) {
+    uint8_t data[APDU_RES_LEN];
+    size_t len = 0;
+    *sw = 0;
+    int res = EMVSelect(channel, activate, true, app->aid, app->aid_len, data, sizeof(data), &len, sw, NULL);
+    if (res != PM3_SUCCESS)
+        return res == PM3_EAPDU_FAIL && !*sw ? PM3_ECARDEXCHANGE : res;
+
+    struct tlvdb *response = tlvdb_parse_emv(data, len);
+    const struct tlv *name = EMVApplicationName(response);
+    // Book 1 v4.4, section 12.4: SELECT must return the chosen full DF name.
+    if (!name || name->len != app->aid_len || memcmp(name->value, app->aid, app->aid_len)) {
+        if (explicit_aid && name)
+            PrintAndLogEx(FAILED, "Card returned AID %s. Supply the full application identifier.",
+                          sprint_hex_inrow(name->value, name->len));
+        else
+            PrintAndLogEx(WARNING, "Invalid SELECT response for %s (%04X). Missing or mismatched DF name",
+                          sprint_hex_inrow(app->aid, app->aid_len), *sw);
+        tlvdb_free(response);
+        return PM3_EWRONGANSWER;
+    }
+    *fci = response;
+    return PM3_SUCCESS;
+}
+
+static int emv_reader_select_candidate(Iso7816CommandChannel channel, emv_application_t **apps, emv_application_t *app,
+                                       struct tlvdb **fci, uint8_t directory, emv_select_rejection_t *rejection) {
+    while (emv_reader_take_application(channel, apps, app)) {
+        uint16_t sw;
+        int res = emv_reader_select(channel, false, app, fci, &sw, false);
+        if (res == PM3_EAPDU_FAIL && sw) {
+            if (!rejection->sw) {
+                memcpy(rejection->aid, app->aid, app->aid_len);
+                rejection->aid_len = app->aid_len;
+                rejection->sw = sw;
+                rejection->directory = directory;
+            }
+        } else if (res != PM3_EWRONGANSWER || !sw)
+            return res;
+    }
+    return PM3_ENODATA;
+}
+
+static int emv_reader_select_directory(bool activate, uint8_t number, emv_application_t **apps,
+                                       emv_application_t *app, struct tlvdb **fci,
+                                       emv_select_rejection_t *rejection) {
+    for (int attempt = 0; ; attempt++) {
+        emv_select_rejection_t rejected = {0};
+        int res = EMVReadDirectoryCandidates(activate || attempt, number, apps);
+        if (res == PM3_SUCCESS)
+            res = emv_reader_select_candidate(CC_CONTACTLESS, apps, app, fci, number, &rejected);
+        if (res == PM3_SUCCESS)
+            return res;
+
+        EMVFreeApplications(*apps);
+        *apps = NULL;
+        // Reactivation loses the directory. Retry the whole selection once.
+        if (res != PM3_ECARDEXCHANGE || attempt) {
+            if (!rejection->sw && rejected.sw)
+                *rejection = rejected;
+            return res;
+        }
+    }
+}
+
+static int emv_reader_find_application(Iso7816CommandChannel channel, emv_application_t **apps, emv_application_t *app,
+                                       struct tlvdb **fci, emv_select_rejection_t *rejection) {
+    uint8_t number = channel == CC_CONTACT ? 1 : 2;
+    int res;
+    // Search the expected directory first. Plenty of cards carry only one.
+    for (int i = 0; i < 2; i++, number = 3 - number) {
+        if (channel == CC_CONTACTLESS) {
+            res = emv_reader_select_directory(i == 0, number, apps, app, fci, rejection);
+            if (res == PM3_SUCCESS) {
+                if (number == 1 && rejection->sw) {
+                    char rejected_aid[2 * EMV_AID_MAX_LEN + 1];
+                    snprintf(rejected_aid, sizeof(rejected_aid), "%s", sprint_hex_inrow(rejection->aid, rejection->aid_len));
+                    PrintAndLogEx(WARNING, "PPSE application %s rejected SELECT (%04X). Selected %s from PSE%s%s",
+                                  rejected_aid, rejection->sw, sprint_hex_inrow(app->aid, app->aid_len),
+                                  app->label[0] ? ": " : "", app->label);
+                }
+                return res;
+            }
+        } else {
+            res = EMVSearchPSE(channel, i == 0, true, number, false, apps, true, rejection);
+            if (res == PM3_SUCCESS)
+                break;
+        }
+        if (res != PM3_EAPDU_FAIL && res != PM3_ENODATA && res != PM3_EWRONGANSWER)
+            return res;
+    }
+
+    // EMV SEARCH with AID list
+    if (res != PM3_SUCCESS)
+        res = EMVSearch(channel, true, true, false, apps, false);
+    if (res != PM3_SUCCESS)
+        return res;
+    if (!emv_reader_take_application(channel, apps, app))
+        return PM3_ENODATA;
+    uint16_t sw;
+    res = emv_reader_select(channel, false, app, fci, &sw, false);
+    if (res == PM3_EAPDU_FAIL && sw)
+        PrintAndLogEx(FAILED, "SELECT failed for %s: %04X - %s", sprint_hex_inrow(app->aid, app->aid_len),
+                      sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
+    return res;
+}
+
 static int CmdEMVReader(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "emv reader",
@@ -3134,6 +3310,7 @@ static int CmdEMVReader(const char *Cmd) {
                   "In `verbose` mode it will also try to extract and decode the transaction logs stored on card in either channel.\n",
                   "emv reader\n"
                   "emv reader -v\n"
+                  "emv reader --aid A0000000041010 --select-only -> select an app and stop\n"
                   "emv reader -w        -> contact interface\n"
                   "emv reader -w --t1   -> contact interface, protocol T=1\n"
                   "emv reader -@      -> Continuous mode\n"
@@ -3145,6 +3322,8 @@ static int CmdEMVReader(const char *Cmd) {
         arg_lit0("@",  NULL,   "continuous reader mode"),
         arg_lit0(NULL, "t0", "use protocol T=0 on the contact interface (default)"),
         arg_lit0(NULL, "t1", "use protocol T=1 on the contact interface"),
+        arg_lit0(NULL, "select-only", "Stop after application SELECT, before GPO"),
+        arg_str0(NULL, "aid", "<hex>", "Select the full application identifier directly"),
         arg_param_end
     };
     CLIExecWithReturn(ctx, Cmd, argtable, true);
@@ -3154,12 +3333,22 @@ static int CmdEMVReader(const char *Cmd) {
         channel = CC_CONTACT;
     }
 
-    uint8_t psenum = (channel == CC_CONTACT) ? 1 : 2;
     bool verbose = arg_get_lit(ctx, 2);
     bool continuous = arg_get_lit(ctx, 3);
     bool use_t0 = arg_get_lit(ctx, 4);
     bool use_t1 = arg_get_lit(ctx, 5);
+    bool select_only = arg_get_lit(ctx, 6);
+    uint8_t aid[EMV_AID_MAX_LEN] = {0};
+    int aid_len = 0;
+    struct arg_str *aid_arg = arg_get_str(ctx, 7);
+    bool invalid_aid = aid_arg->count && (CLIParamHexToBuf(aid_arg, aid, sizeof(aid), &aid_len) ||
+                                          aid_len < EMV_AID_MIN_LEN);
     CLIParserFree(ctx);
+    if (invalid_aid) {
+        PrintAndLogEx(FAILED, "--aid requires a full application identifier (%d to %d bytes)",
+                      EMV_AID_MIN_LEN, EMV_AID_MAX_LEN);
+        return PM3_EINVARG;
+    }
 
     if (emv_set_protocol(use_t0, use_t1, channel) != PM3_SUCCESS) {
         return PM3_EINVARG;
@@ -3172,53 +3361,63 @@ static int CmdEMVReader(const char *Cmd) {
     bool old_logging = GetAPDULogging();
     SetAPDULogging(verbose);
 
-    uint8_t AID[APDU_AID_LEN] = {0};
-    size_t AIDlen = 0;
     uint8_t buf[APDU_RES_LEN] = {0};
     size_t len = 0;
-    int res = 0;
+    int res = PM3_SUCCESS;
     uint16_t sw = 0;
+    char status[sizeof("status FFFF")];
 
     do {
         if (continuous && kbd_enter_pressed()) {
             break;
         }
 
-        // init applets list tree
-        emv_application_t *apps = NULL;
-
-        // Search the expected directory then the other - a card may carry 1PAY
-        // or 2PAY and plenty carry only one. First call activates the field,
-        // the fallback reuses it. Both stay quiet: a card without the
-        // directory we guessed at is ordinary, and the AID sweep below is the
-        // real fallback, so its failure is the one worth reporting.
-        res = EMVSearchPSE(channel, true, true, psenum, false, &apps, true, NULL);
-        if (res) {
-            res = EMVSearchPSE(channel, false, true, (psenum == 1) ? 2 : 1, false, &apps, true, NULL);
-        }
-
-        if (res) {
-            // EMV SEARCH with AID list
-            DropFieldEx(channel);
-            if (EMVSearch(channel, true, true, false, &apps, false)) {
-                PrintAndLogEx(FAILED, "No EMV application found (no PSE, no PPSE, no known AID)");
-                if (channel == CC_CONTACT) {
-                    smart_card_atr_t atr;
-                    if (smart_select(false, &atr) == false) {
-                        PrintAndLogEx(HINT, "Hint: Is a card in the slot? Try `" _YELLOW_("smart info") "`");
-                    }
-                }
-                EMVFreeApplications(apps);
+        emv_application_t app = {0};
+        struct tlvdb *fci = NULL;
+        if (aid_len) {
+            app.aid_len = aid_len;
+            memcpy(app.aid, aid, app.aid_len);
+            res = emv_reader_select(channel, true, &app, &fci, &sw, true);
+            if (res != PM3_SUCCESS) {
+                PrintAndLogEx(FAILED, "Application SELECT failed (error %d, %s)", res,
+                              emv_format_reply_status(sw, status, sizeof(status)));
                 DropFieldEx(channel);
+                if (res == PM3_EOPABORTED)
+                    break;
+                continue;
+            }
+        } else {
+            emv_application_t *apps = NULL;
+            emv_select_rejection_t rejection = {0};
+            res = emv_reader_find_application(channel, &apps, &app, &fci, &rejection);
+            EMVFreeApplications(apps);
+            if (res != PM3_SUCCESS) {
+                if (res == PM3_ENODATA && rejection.sw) {
+                    PrintAndLogEx(FAILED, "SELECT failed for %s (advertised by %s): %04X - %s",
+                                  sprint_hex_inrow(rejection.aid, rejection.aid_len),
+                                  rejection.directory == 1 ? "PSE" : "PPSE", rejection.sw,
+                                  GetAPDUCodeDescription(rejection.sw >> 8, rejection.sw & 0xff));
+                    res = PM3_EAPDU_FAIL;
+                } else if (res == PM3_ENODATA)
+                    PrintAndLogEx(FAILED, "No EMV application available for automatic selection");
+                else if (res == PM3_ECARDEXCHANGE)
+                    PrintAndLogEx(FAILED, "EMV application search stopped without a status word");
+                else if (res != PM3_EOPABORTED && res != PM3_EAPDU_FAIL)
+                    PrintAndLogEx(FAILED, "EMV application search failed (error %d)", res);
+                if (channel == CC_CONTACT && !rejection.sw &&
+                        (res == PM3_ECARDEXCHANGE || res == PM3_ETIMEOUT || res == PM3_ERFTRANS ||
+                         res == PM3_ESOFT || res == ISO7816_ERR_SHORT_REPLY))
+                    PrintAndLogEx(HINT, "Hint: Is a card in the slot? Try `" _YELLOW_("smart info") "`");
+                DropFieldEx(channel);
+                if (res == PM3_EOPABORTED)
+                    break;
                 continue;
             }
         }
 
-        // select application
-        EMVSelectApplication(apps, AID, &AIDlen);
-        EMVFreeApplications(apps);
-
-        if (AIDlen == 0) {
+        if (select_only) {
+            PrintAndLogEx(SUCCESS, "Selected application: " _YELLOW_("%s"), sprint_hex_inrow(app.aid, app.aid_len));
+            tlvdb_free(fci);
             DropFieldEx(channel);
             continue;
         }
@@ -3226,17 +3425,15 @@ static int CmdEMVReader(const char *Cmd) {
         // Init TLV tree
         const char *alr = "Root";
         struct tlvdb *tlvRoot = tlvdb_fixed(1, strlen(alr), (const unsigned char *)alr);
-
-        // EMV SELECT applet
-        res = EMVSelect(channel, false, true, AID, AIDlen, buf, sizeof(buf), &len, &sw, tlvRoot);
-        if (res) {
-            tlvdb_free(tlvRoot);
-            DropFieldEx(channel);
-            continue;
+        if (!tlvRoot) {
+            tlvdb_free(fci);
+            res = PM3_EMALLOC;
+            break;
         }
+        tlvdb_add(tlvRoot, fci);
 
         // decode application parts
-        emv_parse_card_details(buf, len, verbose);
+        emv_print_card_details(fci, verbose);
 
         // transaction log information
         uint8_t log_file_id = 0x0B;
@@ -3245,7 +3442,11 @@ static int CmdEMVReader(const char *Cmd) {
 
         // try getting the LOG TEMPLATE.
         bool log_found = false;
-        if (emv_extract_log_info(buf, len, &log_file_id, &log_file_records) == PM3_SUCCESS) {
+        const struct tlv *entry = tlvdb_get(fci, 0x9f4d, NULL);
+        if (entry && entry->len == 2) {
+            log_file_id = entry->value[0];
+            log_file_records = entry->value[1];
+            PrintAndLogEx(DEBUG, "Logs EMV...  SFI %u Records # %u", log_file_id, log_file_records);
             log_found = true;
         }
 
@@ -3284,11 +3485,11 @@ static int CmdEMVReader(const char *Cmd) {
                 continue;
             }
 
-            res = EMVGPO(channel, true, pdol_data_tlv, pdtd_len, buf, sizeof(buf), &len, &sw, tlvRoot);
+            int gpo_res = EMVGPO(channel, true, pdol_data_tlv, pdtd_len, buf, sizeof(buf), &len, &sw, tlvRoot);
             free(pdol_data_tlv);
             free(pdol_tlv);
 
-            if (res) {
+            if (gpo_res) {
                 continue;
             }
 
@@ -3320,8 +3521,8 @@ static int CmdEMVReader(const char *Cmd) {
                 }
 
                 for (int n = SFIstart; n <= SFIend; n++) {
-                    res = EMVReadRecord(channel, true, SFI, n, buf, sizeof(buf), &len, &sw, tlvRoot);
-                    if (res) {
+                    int read_res = EMVReadRecord(channel, true, SFI, n, buf, sizeof(buf), &len, &sw, tlvRoot);
+                    if (read_res) {
                         continue;
                     }
                     emv_parse_card_details(buf, len, verbose);
@@ -3334,8 +3535,8 @@ static int CmdEMVReader(const char *Cmd) {
         if (verbose && log_found && log_format && log_format->tag == 0x9F4F) {
 
             for (int i = 1; i <= log_file_records; i++) {
-                res = EMVReadRecord(channel, true, log_file_id, i, buf, sizeof(buf), &len, &sw, NULL);
-                if (res) {
+                int read_res = EMVReadRecord(channel, true, log_file_id, i, buf, sizeof(buf), &len, &sw, NULL);
+                if (read_res) {
                     continue;
                 }
 
@@ -3367,7 +3568,7 @@ static int CmdEMVReader(const char *Cmd) {
     DropFieldEx(channel);
 
     SetAPDULogging(old_logging);
-    return PM3_SUCCESS;
+    return res;
 }
 
 static command_t CommandTable[] =  {
