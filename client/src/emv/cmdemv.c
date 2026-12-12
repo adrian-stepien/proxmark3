@@ -226,121 +226,106 @@ static void emv_print_log_record(const struct tlvdb *record) {
     }
 }
 
-static int emv_parse_track1(const uint8_t *d, size_t n, bool verbose) {
-    if (d == NULL || n < 10) {
-        return PM3_EINVARG;
+enum { EMV_PAN_MAX_DIGITS = 19 };
+
+static void emv_print_pan_digits(const char *pan, size_t digits) {
+    char formatted[EMV_PAN_MAX_DIGITS + (EMV_PAN_MAX_DIGITS - 1) / 4 + 1];
+    size_t pos = 0;
+    for (size_t i = 0; i < digits; i++) {
+        if (i && i % 4 == 0)
+            formatted[pos++] = ' ';
+        formatted[pos++] = pan[i];
     }
-    if (verbose == false) {
-        return PM3_SUCCESS;
-    }
-
-    // sanity checks
-    if (d[0] != 'B') {
-        return PM3_EINVARG;
-    }
-
-    // decoder
-    char *tmp = str_ndup((const char *)d, n);
-    uint8_t i = 0;
-    const char delim[2] = "^";
-    char *saveptr = NULL;
-    char *token = strtok_r(tmp, delim, &saveptr);
-    while (token != NULL) {
-
-        switch (i) {
-            case 0: {
-                size_t a = strlen(token);
-                if (a == 16) {
-                    PrintAndLogEx(INFO, "PAN...................... " _GREEN_("%c%c%c%c %c%c%c%c %c%c%c%c %c%c%c%c"),
-                                  token[1], token[2], token[3], token[4],
-                                  token[5], token[6], token[7], token[8],
-                                  token[9], token[10], token[11], token[12],
-                                  token[13], token[14], token[15], token[16]
-                                 );
-                } else if (a == 19) {
-                    PrintAndLogEx(INFO, "PAN...................... " _GREEN_("%c%c%c%c %c%c%c%c %c%c%c%c %c%c%c%c %c%c%c"),
-                                  token[1], token[2], token[3], token[4],
-                                  token[5], token[6], token[7], token[8],
-                                  token[9], token[10], token[11], token[12],
-                                  token[13], token[14], token[15], token[16],
-                                  token[17], token[18], token[19]
-                                 );
-                }
-                break;
-            }
-            case 1:
-                PrintAndLogEx(INFO, "CardHolder............... %s", token);
-                break;
-            case 2:
-                if (strlen(token) < 14) {
-                    break;
-                }
-                PrintAndLogEx(INFO, "Expiry date.............. %.*s ( %c%c/%c%c )", 4, token, token[2], token[3], token[0], token[1]);
-                token += 4;
-
-                PrintAndLogEx(INFO, "Service code............. %.*s", 3, token);
-                token += 3;
-
-                PrintAndLogEx(INFO, "Unknown.................. %.*s", 4, token);
-                token += 4;
-
-                PrintAndLogEx(INFO, "CVV / iCvv............... %.*s", 3, token);
-                token += 3;
-
-                PrintAndLogEx(INFO, "Trailing................. %s", token);
-                break;
-            default:
-                break;
-        }
-        token = strtok_r(NULL, delim, &saveptr);
-        i++;
-    }
-    free(tmp);
-    return PM3_SUCCESS;
+    formatted[pos] = '\0';
+    PrintAndLogEx(INFO, "PAN.................. " _GREEN_("%s"), formatted);
 }
 
-static int emv_parse_track2(const uint8_t *d, size_t n, bool verbose) {
-    if (d == NULL || n < 10) {
-        return PM3_EINVARG;
+// Book 3 v4.4, section 4.3: compressed numeric values are padded with F.
+static size_t emv_pan_length(const char *encoded) {
+    size_t digits = strspn(encoded, "0123456789");
+    if (!digits || digits > EMV_PAN_MAX_DIGITS)
+        return 0;
+
+    const char *padding = encoded + digits;
+    if (strspn(padding, "Ff") != strlen(padding))
+        return 0;
+    return digits;
+}
+
+static void emv_print_pan(const struct tlv *pan) {
+    if (!pan || !pan->len || pan->len > (EMV_PAN_MAX_DIGITS + 1) / 2)
+        return;
+
+    const char *encoded = sprint_hex_inrow(pan->value, pan->len);
+    size_t digits = emv_pan_length(encoded);
+    if (digits)
+        emv_print_pan_digits(encoded, digits);
+}
+
+typedef struct {
+    const char *pan;
+    size_t pan_len;
+    const char *name;
+    size_t name_len;
+    const char *expiry;
+    size_t discretionary_len;
+} emv_track_fields_t;
+
+// ISO/IEC 7813 format B and EMV Book 3 Annex A, Track 2 Equivalent Data.
+static bool emv_decode_track(const char *data, bool track1, emv_track_fields_t *fields) {
+    if (track1 && *data != 'B')
+        return false;
+
+    fields->pan = track1 ? data + 1 : data;
+    fields->pan_len = strspn(fields->pan, "0123456789");
+    const char *separator = fields->pan + fields->pan_len;
+    if (!fields->pan_len || fields->pan_len > EMV_PAN_MAX_DIGITS || *separator != (track1 ? '^' : 'D'))
+        return false;
+
+    fields->name = NULL;
+    fields->name_len = 0;
+    if (track1) {
+        fields->name = separator + 1;
+        separator = strchr(fields->name, '^');
+        if (!separator)
+            return false;
+        fields->name_len = separator - fields->name;
     }
-    if (verbose == false) {
-        return PM3_SUCCESS;
+
+    fields->expiry = separator + 1;
+    size_t digits = strspn(fields->expiry, "0123456789");
+    if (digits < 7)
+        return false;
+
+    const char *tail = fields->expiry + 7;
+    fields->discretionary_len = strlen(tail);
+    if (!track1) {
+        const char *padding = fields->expiry + digits;
+        if (*padding && strcmp(padding, "F") != 0)
+            return false;
+        fields->discretionary_len = digits - 7;
     }
+    return true;
+}
 
-    // decoder
-    uint8_t s[80] = {0};
-    hex_to_buffer(s, d, n, n, 0, 0, true);
-    uint8_t *tmp = s;
+static void emv_print_track(const struct tlv *field, const char *label, bool verbose) {
+    if (!field || !field->len)
+        return;
+    bool track1 = field->tag == 0x56;
+    const char *data = track1 ? sprint_ascii(field->value, field->len) : sprint_hex_inrow(field->value, field->len);
+    PrintAndLogEx(INFO, "%s " _YELLOW_("%s"), label, data);
 
-    if (tmp[0] == ';')
-        tmp++;
+    emv_track_fields_t fields;
+    if (!verbose || !emv_decode_track(data, track1, &fields))
+        return;
 
-    PrintAndLogEx(INFO, "PAN...................... "_GREEN_("%c%c%c%c %c%c%c%c %c%c%c%c %c%c%c%c"),
-                  tmp[0], tmp[1], tmp[2], tmp[3],
-                  tmp[4], tmp[5], tmp[6], tmp[7],
-                  tmp[8], tmp[9], tmp[10], tmp[11],
-                  tmp[12], tmp[13], tmp[14], tmp[15]
-                 );
-    tmp += 16;
-
-    if (tmp[0] == '=' || tmp[0] == 'D')
-        tmp++;
-
-    PrintAndLogEx(INFO, "Expiry date.............. %.*s ( %c%c/%c%c )", 4, tmp, tmp[2], tmp[3], tmp[0], tmp[1]);
-    tmp += 4;
-
-    PrintAndLogEx(INFO, "Service code............. %.*s", 3, tmp);
-    tmp += 3;
-
-    PrintAndLogEx(INFO, "Pin verification value... %.*s", 4, tmp);
-    tmp += 4;
-
-    PrintAndLogEx(INFO, "CVV / iCvv............... %.*s", 3, tmp);
-    tmp += 3;
-
-    PrintAndLogEx(INFO, "Trailing................. %s", tmp);
-
-    return PM3_SUCCESS;
+    emv_print_pan_digits(fields.pan, fields.pan_len);
+    if (fields.name_len)
+        PrintAndLogEx(INFO, "Cardholder........... " _YELLOW_("%.*s"), (int)fields.name_len, fields.name);
+    PrintAndLogEx(INFO, "Expiry (MM/YY)....... %.2s/%.2s", fields.expiry + 2, fields.expiry);
+    PrintAndLogEx(INFO, "Service code......... %.3s", fields.expiry + 4);
+    if (fields.discretionary_len)
+        PrintAndLogEx(INFO, "Discretionary data... %.*s", (int)fields.discretionary_len, fields.expiry + 7);
 }
 
 static void emv_print_card_details(struct tlvdb *root, bool verbose) {
@@ -422,22 +407,7 @@ static void emv_print_card_details(struct tlvdb *root, bool verbose) {
     }
 
     // Application Primary Account Number (PAN)
-    struct tlvdb *apan_full = tlvdb_find_full(root, 0x5A);
-    if (apan_full != NULL) {
-        const struct tlv *apan_tlv = tlvdb_get_tlv(apan_full);
-        if (apan_tlv->len == 8) {
-            PrintAndLogEx(INFO, "PAN.................. " _GREEN_("%02x%02x %02x%02x %02x%02x %02x%02x"),
-                          apan_tlv->value[0],
-                          apan_tlv->value[1],
-                          apan_tlv->value[2],
-                          apan_tlv->value[3],
-                          apan_tlv->value[4],
-                          apan_tlv->value[5],
-                          apan_tlv->value[6],
-                          apan_tlv->value[7]
-                         );
-        }
-    }
+    emv_print_pan(tlvdb_get_tlv(tlvdb_find_full(root, 0x5A)));
 
     // Application Primary Account Number (PAN) sequence number
     struct tlvdb *apansq_full = tlvdb_find_full(root, 0x5F34);
@@ -453,59 +423,37 @@ static void emv_print_card_details(struct tlvdb *root, bool verbose) {
     if (chm_full != NULL) {
         const struct tlv *chm_tlv = tlvdb_get_tlv(chm_full);
         if (chm_tlv->len) {
-            PrintAndLogEx(INFO, "Cardhold Name........ " _YELLOW_("%s"), sprint_ascii(chm_tlv->value, chm_tlv->len));
+            PrintAndLogEx(INFO, "Cardholder........... " _YELLOW_("%s"), sprint_ascii(chm_tlv->value, chm_tlv->len));
         }
     }
 
     // Track 1 Data
-    struct tlvdb *track1_full = tlvdb_find_full(root, 0x56);
-    if (track1_full != NULL) {
-        const struct tlv *track1_tlv = tlvdb_get_tlv(track1_full);
-        if (track1_tlv->len) {
-            PrintAndLogEx(INFO, "Track 1.............. " _YELLOW_("%s"), sprint_ascii(track1_tlv->value, track1_tlv->len));
-            emv_parse_track1(track1_tlv->value, track1_tlv->len, verbose);
-        }
-    }
+    emv_print_track(tlvdb_get(root, 0x56, NULL), "Track 1..............", verbose);
 
     // Track 2 Data
-    struct tlvdb *track2_full = tlvdb_find_full(root, 0x9F6B);
-    if (track2_full != NULL) {
-        const struct tlv *track2_tlv = tlvdb_get_tlv(track2_full);
-        if (track2_tlv->len) {
-            PrintAndLogEx(INFO, "Track 2.............. " _YELLOW_("%s"), sprint_hex_inrow(track2_tlv->value, track2_tlv->len));
-            emv_parse_track2(track2_tlv->value, track2_tlv->len, verbose);
-        }
-    }
+    emv_print_track(tlvdb_get(root, 0x9f6b, NULL), "Track 2..............", verbose);
 
     // Track 2 Equivalent Data
-    struct tlvdb *track2_eq_full = tlvdb_find_full(root, 0x57);
-    if (track2_eq_full != NULL) {
-        const struct tlv *track2_eq_tlv = tlvdb_get_tlv(track2_eq_full);
-        if (track2_eq_tlv->len) {
-            PrintAndLogEx(INFO, "Track 2 equivalent... " _YELLOW_("%s"), sprint_hex_inrow(track2_eq_tlv->value, track2_eq_tlv->len));
-            emv_parse_track2(track2_eq_tlv->value, track2_eq_tlv->len, verbose);
-        }
-    }
+    emv_print_track(tlvdb_get(root, 0x57, NULL), "Track 2 equivalent...", verbose);
 
     // Track 3 Data
     // to be impl.
 
-    // Unpredicable Number (UN)
+    // Unpredictable Number (UN)
     struct tlvdb *un1_full = tlvdb_find_full(root, 0x9f37);
     if (un1_full != NULL) {
         const struct tlv *un1_tlv = tlvdb_get_tlv(un1_full);
         if (un1_tlv->len) {
-            PrintAndLogEx(INFO, "9F37 Unpredicable Number... " _YELLOW_("%s"), sprint_hex_inrow(un1_tlv->value, un1_tlv->len));
+            PrintAndLogEx(INFO, "9F37 Unpredictable Number... " _YELLOW_("%s"), sprint_hex_inrow(un1_tlv->value, un1_tlv->len));
         }
     }
 
-    // Unpredicable Number (UN)
+    // Unpredictable Number (UN)
     struct tlvdb *un_full = tlvdb_find_full(root, 0x9f6a);
     if (un_full != NULL) {
         const struct tlv *un_tlv = tlvdb_get_tlv(un_full);
         if (un_tlv->len) {
-            PrintAndLogEx(INFO, "9F6A Unpredicable Number... " _YELLOW_("%s"), sprint_hex_inrow(un_tlv->value, un_tlv->len));
-            emv_parse_track2(un_tlv->value, un_tlv->len, verbose);
+            PrintAndLogEx(INFO, "9F6A Unpredictable Number... " _YELLOW_("%s"), sprint_hex_inrow(un_tlv->value, un_tlv->len));
         }
     }
 
@@ -2868,6 +2816,30 @@ static bool emv_reader_take_application(Iso7816CommandChannel channel, emv_appli
     return true;
 }
 
+static int emv_test_pan_padding(void) {
+    bool valid = emv_pan_length("000000000000001F") == 15 &&
+                 emv_pan_length("0000000000000010") == 16 &&
+                 emv_pan_length("0000000000000000001F") == 19 &&
+                 emv_pan_length("00000000000000000010") == 0 &&
+                 emv_pan_length("12F3") == 0 &&
+                 emv_pan_length("123A") == 0;
+    PrintAndLogEx(valid ? SUCCESS : FAILED, "EMV PAN padding %s", valid ? "passed" : "failed");
+    return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
+static int emv_test_track_fields(void) {
+    emv_track_fields_t fields;
+    bool valid = emv_decode_track("123456789012345D281220101F", false, &fields) &&
+                 fields.pan_len == 15 && !strncmp(fields.expiry, "2812201", 7) && fields.discretionary_len == 2 &&
+                 emv_decode_track("B1234567890123456789^TEST/NAME^3012101ABC", true, &fields) &&
+                 fields.pan_len == 19 && fields.name_len == 9 && !strncmp(fields.name, "TEST/NAME", 9) &&
+                 !strncmp(fields.expiry, "3012101", 7) && fields.discretionary_len == 3 &&
+                 !emv_decode_track("123456789012345D2812", false, &fields) &&
+                 !emv_decode_track("B123456789012345^NAME", true, &fields);
+    PrintAndLogEx(valid ? SUCCESS : FAILED, "EMV track fields %s", valid ? "passed" : "failed");
+    return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
 static int CmdEMVTest(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "emv test",
@@ -2907,6 +2879,12 @@ static int CmdEMVTest(const char *Cmd) {
     if (res != PM3_SUCCESS)
         return res;
     res = emv_test_application_priority();
+    if (res != PM3_SUCCESS)
+        return res;
+    res = emv_test_pan_padding();
+    if (res != PM3_SUCCESS)
+        return res;
+    res = emv_test_track_fields();
     if (res != PM3_SUCCESS)
         return res;
     return ExecuteCryptoTests(true, ignoreTimeTest, runSlowTests);

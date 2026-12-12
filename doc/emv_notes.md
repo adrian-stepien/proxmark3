@@ -125,6 +125,8 @@ For contactless reads, `emv reader` tries PPSE applications in priority order. I
 
 `emv reader --aid A0000000041010 --select-only` selects the specified AID and stops before GET PROCESSING OPTIONS (GPO). Omit `--select-only` to continue reading that application.
 
+`emv reader` strips the trailing `F` from odd-length PANs. Use `-v` to see the individual Track 1 and Track 2 fields.
+
 `emv reader -v` checks each transaction log record against the log format (`9F4F`). If a record is too short, the reader reports its number and skips it.
 
 `emv scan` saves the records to JSON with or without TLV decoding. It accepts padding between TLV fields. If a record is missing or a response cannot be exported, the scan stops before writing the file, including with `--extract` and `--merge`.
