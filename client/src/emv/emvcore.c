@@ -420,6 +420,77 @@ static struct tlvdb *emv_ppse_entries(struct tlvdb *directory) {
     return tlvdb_find_path(directory, (tlv_tag_t[]) {0x6f, 0xa5, 0xbf0c, 0x61, 0x00});
 }
 
+#define EMV_PRIORITY_MASK 0x0f
+#define EMV_PRIORITY_CONFIRMATION 0x80
+#define EMV_PRIORITY_UNRANKED 16
+
+// Book B v2.12, section 3.3.3.2: 0, F and absent are tied for lowest priority.
+// https://www.emvco.com/specifications/book-b-entry-point-12/
+static unsigned int emv_priority_rank(Iso7816CommandChannel channel, uint8_t priority) {
+    unsigned int rank = priority & EMV_PRIORITY_MASK;
+    if (rank == 0 || (channel == CC_CONTACTLESS && rank == EMV_PRIORITY_MASK))
+        return EMV_PRIORITY_UNRANKED;
+    return rank;
+}
+
+int EMVPrintPPSEApplications(struct tlvdb *directory) {
+    if (!EMVDirectoryMatches(directory, 2) || !tlvdb_find_path(directory, (tlv_tag_t[]) {0x6f, 0xa5, 0xbf0c, 0x00})) {
+        PrintAndLogEx(FAILED, "Invalid PPSE directory response");
+        return PM3_EWRONGANSWER;
+    }
+
+    int res = PM3_SUCCESS;
+    unsigned int number = 0;
+    for (struct tlvdb *entry = emv_ppse_entries(directory); entry; entry = tlvdb_find_next(entry, 0x61)) {
+        number++;
+        const struct tlv *aid = emv_entry_field(entry, 0x4f);
+        if (!emv_valid_aid(aid)) {
+            PrintAndLogEx(WARNING, "PPSE entry %u has no valid ADF name (4F)", number);
+            res = PM3_EWRONGANSWER;
+            continue;
+        }
+
+        PrintAndLogEx(INFO, "PPSE application %u", number);
+        PrintAndLogEx(INFO, "  AID......... " _YELLOW_("%s"), sprint_hex_inrow(aid->value, aid->len));
+
+        const struct tlv *label = emv_entry_field(entry, 0x50);
+        if (label && label->len > 16) {
+            PrintAndLogEx(WARNING, "  Label....... invalid length %zu", label->len);
+            res = PM3_EWRONGANSWER;
+        } else if (label && label->len) {
+            PrintAndLogEx(INFO, "  Label....... %s", sprint_ascii(label->value, label->len));
+        }
+
+        const struct tlv *priority = emv_entry_field(entry, 0x87);
+        if (priority && priority->len > 1) {
+            PrintAndLogEx(WARNING, "  Priority.... invalid length %zu", priority->len);
+            res = PM3_EWRONGANSWER;
+        } else {
+            uint8_t priority_byte = priority && priority->len ? priority->value[0] : 0;
+            unsigned int rank = emv_priority_rank(CC_CONTACTLESS, priority_byte);
+            if (rank == EMV_PRIORITY_UNRANKED)
+                PrintAndLogEx(INFO, "  Priority.... lowest");
+            else
+                PrintAndLogEx(INFO, "  Priority.... %u", rank);
+        }
+
+        emv_print_registered_data(emv_entry_field(entry, 0x9f0a), "PPSE");
+
+        const struct tlv *kernel = emv_entry_field(entry, 0x9f2a);
+        if (kernel && (kernel->len == 2 || kernel->len > 8)) {
+            PrintAndLogEx(WARNING, "  Kernel ID... invalid length %zu", kernel->len);
+            res = PM3_EWRONGANSWER;
+        } else if (kernel && kernel->len) {
+            PrintAndLogEx(INFO, "  Kernel ID... %s", sprint_hex_inrow(kernel->value, kernel->len));
+        }
+    }
+
+    if (!number)
+        PrintAndLogEx(INFO, "PPSE advertises no applications");
+
+    return res;
+}
+
 void EMVFreeApplications(emv_application_t *apps) {
     while (apps) {
         emv_application_t *next = apps->next;
@@ -504,7 +575,12 @@ static void emv_append_application(emv_application_t **apps, emv_application_t *
     *apps = app;
 }
 
-static int emv_directory_candidates(Iso7816CommandChannel channel, bool decode_tlv, struct tlvdb *entry,
+typedef enum {
+    EMV_LIST_ADVERTISED,
+    EMV_PROBE_APPLICATIONS,
+} emv_directory_mode_t;
+
+static int emv_directory_candidates(Iso7816CommandChannel channel, emv_directory_mode_t mode, bool decode_tlv, struct tlvdb *entry,
                                     emv_application_t **apps, emv_select_rejection_t *rejection) {
     bool found = false;
     for (; entry; entry = tlvdb_find_next(entry, 0x61)) {
@@ -514,7 +590,12 @@ static int emv_directory_candidates(Iso7816CommandChannel channel, bool decode_t
 
         emv_application_t *app = NULL;
         uint16_t sw = 0;
-        int res = emv_probe_application(channel, false, aid->value, aid->len, entry, decode_tlv, &app, &sw);
+        int res;
+        if (mode == EMV_PROBE_APPLICATIONS)
+            res = emv_probe_application(channel, false, aid->value, aid->len, entry, decode_tlv, &app, &sw);
+        else
+            res = emv_new_application(aid, entry, NULL, &app);
+
         if (res == PM3_EAPDU_FAIL) {
             if (rejection && !rejection->sw && sw) {
                 memcpy(rejection->aid, aid->value, aid->len);
@@ -535,7 +616,7 @@ static int emv_directory_candidates(Iso7816CommandChannel channel, bool decode_t
 }
 
 static int emv_search_directory(Iso7816CommandChannel channel, bool ActivateField, uint8_t PSENum, bool decodeTLV,
-                                emv_application_t **apps, bool quiet, emv_select_rejection_t *rejection) {
+                                emv_application_t **apps, bool quiet, emv_select_rejection_t *rejection, emv_directory_mode_t mode) {
     uint8_t data[APDU_RES_LEN] = {0};
     size_t datalen = 0;
     uint16_t sw = 0;
@@ -593,7 +674,7 @@ static int emv_search_directory(Iso7816CommandChannel channel, bool ActivateFiel
 
                     struct tlvdb *record = tlvdb_parse_emv(sfidata[ui], sfidatalen[ui]);
                     struct tlvdb *entry = tlvdb_find_path(record, (tlv_tag_t[]) {0x70, 0x61, 0x00});
-                    int selected = emv_directory_candidates(channel, decodeTLV, entry, apps, rejection);
+                    int selected = emv_directory_candidates(channel, mode, decodeTLV, entry, apps, rejection);
                     tlvdb_free(record);
                     if (selected != PM3_ENODATA)
                         res = selected;
@@ -604,7 +685,7 @@ static int emv_search_directory(Iso7816CommandChannel channel, bool ActivateFiel
             // PSE/PPSE plain (wo SFI)
             if (res == PM3_SUCCESS || res == PM3_ENODATA) {
                 struct tlvdb *entry = emv_ppse_entries(t);
-                int selected = emv_directory_candidates(channel, decodeTLV, entry, apps, rejection);
+                int selected = emv_directory_candidates(channel, mode, decodeTLV, entry, apps, rejection);
                 if (selected != PM3_ENODATA)
                     res = selected;
             }
@@ -644,13 +725,13 @@ int EMVSearchPSE(Iso7816CommandChannel channel, bool ActivateField, bool LeaveFi
                  emv_application_t **apps, bool quiet, emv_select_rejection_t *rejection) {
     emv_application_t *found = NULL;
     emv_select_rejection_t rejected = {0};
-    int res = emv_search_directory(channel, ActivateField, PSENum, decodeTLV, &found, quiet, &rejected);
+    int res = emv_search_directory(channel, ActivateField, PSENum, decodeTLV, &found, quiet, &rejected, EMV_PROBE_APPLICATIONS);
     if (res == PM3_ECARDEXCHANGE) {
         // Reactivation loses the selected directory. Restart with a fresh list.
         EMVFreeApplications(found);
         found = NULL;
         rejected = (emv_select_rejection_t) {0};
-        res = emv_search_directory(channel, true, PSENum, decodeTLV, &found, quiet, &rejected);
+        res = emv_search_directory(channel, true, PSENum, decodeTLV, &found, quiet, &rejected, EMV_PROBE_APPLICATIONS);
     }
 
     if (res == PM3_SUCCESS)
@@ -664,6 +745,10 @@ int EMVSearchPSE(Iso7816CommandChannel channel, bool ActivateField, bool LeaveFi
     if (!LeaveFieldON)
         DropFieldEx(channel);
     return res;
+}
+
+int EMVReadDirectoryCandidates(bool activate, uint8_t number, emv_application_t **apps) {
+    return emv_search_directory(CC_CONTACTLESS, activate, number, false, apps, true, NULL, EMV_LIST_ADVERTISED);
 }
 
 int EMVSearch(Iso7816CommandChannel channel, bool ActivateField, bool LeaveFieldON, bool decodeTLV, emv_application_t **apps, bool verbose) {
@@ -706,16 +791,28 @@ int EMVSearch(Iso7816CommandChannel channel, bool ActivateField, bool LeaveField
     return found ? PM3_SUCCESS : PM3_ENODATA;
 }
 
-int EMVSelectApplication(const emv_application_t *apps, uint8_t *AID, size_t *AIDlen) {
+const emv_application_t *EMVChooseApplication(Iso7816CommandChannel channel, const emv_application_t *apps) {
     const emv_application_t *selected = NULL;
-    unsigned int best = 0x100;
+    unsigned int best_rank = EMV_PRIORITY_UNRANKED;
     for (; apps; apps = apps->next) {
-        if (!selected || (apps->has_priority && apps->priority < best)) {
+        // Book 1 v4.4, section 12.4: automatic contact selection cannot confirm an app.
+        // https://www.emvco.com/specifications/book-1-application-independent-icc-to-terminal-interface-requirements-2/
+        if (channel == CC_CONTACT && (apps->priority & EMV_PRIORITY_CONFIRMATION))
+            continue;
+
+        unsigned int rank = emv_priority_rank(channel, apps->priority);
+
+        if (!selected || rank < best_rank) {
             selected = apps;
-            if (apps->has_priority)
-                best = apps->priority;
+            best_rank = rank;
         }
     }
+
+    return selected;
+}
+
+int EMVSelectApplication(Iso7816CommandChannel channel, const emv_application_t *apps, uint8_t *AID, size_t *AIDlen) {
+    const emv_application_t *selected = EMVChooseApplication(channel, apps);
     *AIDlen = 0;
     if (!selected)
         return PM3_ENODATA;

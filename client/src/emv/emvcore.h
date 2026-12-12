@@ -82,6 +82,7 @@ typedef struct {
 void EMVPrintApplications(const emv_application_t *apps);
 void EMVFreeApplications(emv_application_t *apps);
 bool EMVDirectoryMatches(struct tlvdb *fci, uint8_t number);
+int EMVPrintPPSEApplications(struct tlvdb *directory);
 
 struct tlvdb *GetPANFromTrack2(const struct tlv *track2);
 struct tlvdb *GetdCVVRawFromTrack2(const struct tlv *track2);
@@ -92,12 +93,14 @@ int EMVExchange(Iso7816CommandChannel channel, bool LeaveFieldON, sAPDU_t apdu, 
 // search application
 int EMVSearchPSE(Iso7816CommandChannel channel, bool ActivateField, bool LeaveFieldON, uint8_t PSENum, bool decodeTLV,
                  emv_application_t **apps, bool quiet, emv_select_rejection_t *rejection);
+int EMVReadDirectoryCandidates(bool activate, uint8_t number, emv_application_t **apps);
 int EMVSearch(Iso7816CommandChannel channel, bool ActivateField, bool LeaveFieldON, bool decodeTLV, emv_application_t **apps, bool verbose);
 int EMVSelectPSE(Iso7816CommandChannel channel, bool ActivateField, bool LeaveFieldON, uint8_t PSENum, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw);
 int EMVSelect(Iso7816CommandChannel channel, bool ActivateField, bool LeaveFieldON, uint8_t *AID, size_t AIDLen, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb *tlv);
 // select application
+const emv_application_t *EMVChooseApplication(Iso7816CommandChannel channel, const emv_application_t *apps);
 const struct tlv *EMVApplicationName(const struct tlvdb *fci);
-int EMVSelectApplication(const emv_application_t *apps, uint8_t *AID, size_t *AIDlen);
+int EMVSelectApplication(Iso7816CommandChannel channel, const emv_application_t *apps, uint8_t *AID, size_t *AIDlen);
 // Get Processing Options
 int EMVGPO(Iso7816CommandChannel channel, bool LeaveFieldON, uint8_t *PDOL, size_t PDOLLen, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb *tlv);
 int EMVReadRecord(Iso7816CommandChannel channel, bool LeaveFieldON, uint8_t SFI, uint8_t SFIrec, uint8_t *Result, size_t MaxResultLen, size_t *ResultLen, uint16_t *sw, struct tlvdb *tlv);
