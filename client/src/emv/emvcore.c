@@ -675,16 +675,17 @@ static int emv_search_directory(Iso7816CommandChannel channel, bool ActivateFiel
                 size_t sfidatalen[0x11] = {0};
                 uint8_t sfin = 0;
                 tlv_get_uint8(tlvdb_get_tlv(tsfi), &sfin);
-                PrintAndLogEx(INFO, "%s directory SFI: 0x%02X", PSE_or_PPSE, sfin);
+                const logLevel_t progress = quiet ? DEBUG : INFO;
+                PrintAndLogEx(progress, "%s directory SFI: 0x%02X", PSE_or_PPSE, sfin);
 
                 for (uint8_t ui = 0x01; ui <= 0x10; ui++) {
-                    PrintAndLogEx(INFO, "  %s record %u", PSE_or_PPSE, ui);
+                    PrintAndLogEx(progress, "  %s record %u", PSE_or_PPSE, ui);
                     int record_res = EMVReadRecord(channel, true, sfin, ui, sfidata[ui], APDU_RES_LEN, &sfidatalen[ui], &sw, NULL);
 
                     // end of records
                     if (sw == 0x6a83) {
                         sfidatalen[ui] = 0;
-                        PrintAndLogEx(INFO, "%s directory: end of records", PSE_or_PPSE);
+                        PrintAndLogEx(progress, "%s directory: end of records", PSE_or_PPSE);
                         break;
                     }
 

@@ -127,6 +127,12 @@ For contactless reads, `emv reader` tries PPSE applications in priority order. I
 
 `emv reader` reports GPO failures and identifies missing records by SFI and record number. `No separate records advertised` means the Application File Locator (AFL) is empty or missing.
 
+`emv reader --summary` reads the same records as a normal read and shows the selected AID, label, GPO template and record count.
+
+`emv reader -a` prints raw APDUs without the extra reads that `-v` makes. APDU traces can include personal card data even with `--summary`.
+
+`-v` cannot be combined with `--summary`.
+
 `emv reader` strips the trailing `F` from odd-length PANs. Use `-v` to see the individual Track 1 and Track 2 fields.
 
 `emv reader -v` checks each transaction log record against the log format (`9F4F`). If a record is too short, the reader reports its number and skips it.

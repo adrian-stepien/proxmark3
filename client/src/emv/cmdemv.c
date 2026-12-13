@@ -2883,6 +2883,31 @@ static bool emv_reader_take_application(Iso7816CommandChannel channel, emv_appli
     return true;
 }
 
+static const char *emv_reader_label(const emv_application_t *app, struct tlvdb *fci_fields) {
+    const struct tlv *label = tlvdb_get_tlv(tlvdb_find(fci_fields, 0x50));
+    if (label && label->len && label->len < sizeof(app->label))
+        return sprint_ascii(label->value, label->len);
+    return app->label;
+}
+
+static int emv_test_reader_label(void) {
+    static const uint8_t response[] = {
+        0x6f, 0x11, 0x84, 0x07, 0xa0, 0x00, 0x00, 0x00, 0x03, 0x10, 0x10,
+        0xa5, 0x06, 0x50, 0x04, 'V', 'I', 'S', 'A'
+    };
+    const emv_application_t automatic = {.label = "DEBIT"};
+    const emv_application_t direct = {0};
+    struct tlvdb *fci = tlvdb_parse_emv(response, sizeof(response));
+    struct tlvdb *fields = EMVApplicationFCIFields(fci);
+    bool valid = !strcmp(emv_reader_label(&automatic, fields), "VISA") &&
+                 !strcmp(emv_reader_label(&direct, fields), "VISA") &&
+                 !strcmp(emv_reader_label(&automatic, NULL), "DEBIT") &&
+                 emv_reader_label(&direct, NULL)[0] == '\0';
+    tlvdb_free(fci);
+    PrintAndLogEx(valid ? SUCCESS : FAILED, "EMV reader label %s", valid ? "passed" : "failed");
+    return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
 static int emv_test_pan_padding(void) {
     bool valid = emv_pan_length("000000000000001F") == 15 &&
                  emv_pan_length("0000000000000010") == 16 &&
@@ -2965,6 +2990,9 @@ static int CmdEMVTest(const char *Cmd) {
     if (res != PM3_SUCCESS)
         return res;
     res = emv_test_application_priority();
+    if (res != PM3_SUCCESS)
+        return res;
+    res = emv_test_reader_label();
     if (res != PM3_SUCCESS)
         return res;
     res = emv_test_pan_padding();
@@ -3290,13 +3318,30 @@ static int emv_reader_gpo(Iso7816CommandChannel channel, const struct tlv *pdol,
 typedef struct {
     Iso7816CommandChannel channel;
     bool verbose;
+    bool show_apdu;
     bool continuous;
     bool use_t0;
     bool use_t1;
     bool select_only;
+    bool summary;
     uint8_t aid[EMV_AID_MAX_LEN];
     int aid_len;
 } emv_reader_options_t;
+
+static bool emv_reader_parse_aid(struct arg_str *argument, emv_reader_options_t *options) {
+    if (!argument->count)
+        return true;
+
+    if (CLIParamHexToBuf(argument, options->aid, sizeof(options->aid), &options->aid_len))
+        return false;
+
+    if (options->aid_len < EMV_AID_MIN_LEN) {
+        PrintAndLogEx(FAILED, "--aid requires a full application identifier (%d to %d bytes)",
+                      EMV_AID_MIN_LEN, EMV_AID_MAX_LEN);
+        return false;
+    }
+    return true;
+}
 
 static int emv_reader_select(Iso7816CommandChannel channel, bool activate, emv_application_t *app,
                              struct tlvdb **fci, uint16_t *sw, bool explicit_aid) {
@@ -3464,10 +3509,12 @@ static int emv_read_application_records(const emv_reader_options_t *options,
             }
             (*records_read)++;
 
-            if (decoded)
-                emv_print_card_details(decoded, options->verbose);
-            else
-                emv_parse_card_details(buf, len, options->verbose);
+            if (!options->summary) {
+                if (decoded)
+                    emv_print_card_details(decoded, options->verbose);
+                else
+                    emv_parse_card_details(buf, len, options->verbose);
+            }
             tlvdb_free(decoded);
         }
     }
@@ -3491,6 +3538,10 @@ static int emv_read_application_data(const emv_reader_options_t *options, struct
 
 static int emv_run_reader(const emv_reader_options_t *options) {
     Iso7816CommandChannel channel = options->channel;
+    if (options->summary && options->verbose) {
+        PrintAndLogEx(FAILED, "--verbose cannot be combined with --summary");
+        return PM3_EINVARG;
+    }
 
     if (emv_set_protocol(options->use_t0, options->use_t1, channel) != PM3_SUCCESS) {
         return PM3_EINVARG;
@@ -3508,7 +3559,7 @@ static int emv_run_reader(const emv_reader_options_t *options) {
     }
 
     bool old_logging = GetAPDULogging();
-    SetAPDULogging(options->verbose);
+    SetAPDULogging(options->verbose || options->show_apdu);
 
     uint8_t buf[APDU_RES_LEN] = {0};
     size_t len = 0;
@@ -3564,17 +3615,20 @@ static int emv_run_reader(const emv_reader_options_t *options) {
         }
 
         struct tlvdb *fci_fields = EMVApplicationFCIFields(fci);
-        if (options->select_only)
-            PrintAndLogEx(SUCCESS, "Selected application: " _YELLOW_("%s"), sprint_hex_inrow(app.aid, app.aid_len));
-        const struct tlv *pdol = tlvdb_get_tlv(tlvdb_find(fci_fields, EMV_PDOL));
-        if (options->select_only || res != PM3_SUCCESS) {
+        if (options->select_only || options->summary) {
+            const char *label = options->summary ? emv_reader_label(&app, fci_fields) : "";
+            PrintAndLogEx(SUCCESS, "Selected application: " _YELLOW_("%s") "%s%s",
+                          sprint_hex_inrow(app.aid, app.aid_len), label[0] ? " - " : "", label);
+        }
+        if (options->select_only) {
             tlvdb_free(fci);
             DropFieldEx(channel);
             continue;
         }
 
         // decode application parts
-        emv_print_card_details(fci, options->verbose);
+        if (!options->summary)
+            emv_print_card_details(fci, options->verbose);
 
         // transaction log information
         uint8_t log_file_id = 0;
@@ -3600,6 +3654,7 @@ static int emv_run_reader(const emv_reader_options_t *options) {
             }
         }
 
+        const struct tlv *pdol = tlvdb_get_tlv(tlvdb_find(fci_fields, EMV_PDOL));
         struct tlvdb *gpo = NULL;
         res = emv_reader_gpo(channel, pdol, buf, sizeof(buf), &len, &sw, &gpo);
 
@@ -3616,7 +3671,10 @@ static int emv_run_reader(const emv_reader_options_t *options) {
             DropFieldEx(channel);
             continue;
         }
-        emv_print_card_details(gpo, options->verbose);
+        if (options->summary)
+            PrintAndLogEx(INFO, "Processing options: template %02X", tlvdb_get_tlv(gpo)->tag);
+        else
+            emv_print_card_details(gpo, options->verbose);
 
         res = emv_read_application_data(options, gpo);
 
@@ -3643,23 +3701,24 @@ static int emv_run_reader(const emv_reader_options_t *options) {
 static int CmdEMVReader(const char *Cmd) {
     CLIParserContext *ctx;
     CLIParserInit(&ctx, "emv reader",
-                  "Act as a EMV reader to identify tag. Look for EMV tags until Enter or the pm3 button is pressed\n"
-                  "In `verbose` mode it will also try to extract and decode the transaction logs stored on card in either channel.\n",
-                  "emv reader\n"
-                  "emv reader -v\n"
+                  "Read an EMV application. The default interface is contactless.\n"
+                  "--summary reads the same application records as a normal read.\n"
+                  "-v is incompatible with --summary.",
+                  "emv reader --summary                          -> show the app and record count\n"
+                  "emv reader -a                                 -> trace APDUs without reading the transaction log\n"
                   "emv reader --aid A0000000041010 --select-only -> select an app and stop\n"
-                  "emv reader -w        -> contact interface\n"
-                  "emv reader -w --t1   -> contact interface, protocol T=1\n"
-                  "emv reader -@      -> Continuous mode\n"
-                 );
+                  "emv reader -w --t1                            -> read an inserted T=1 card\n"
+                  "emv reader -@                                 -> poll until Enter is pressed");
     void *argtable[] = {
         arg_param_begin,
-        arg_lit0("w", "wired", "Send data via contact (iso7816) interface. (def: Contactless interface)"),
-        arg_lit0("v", "verbose", "Verbose output"),
-        arg_lit0("@",  NULL,   "continuous reader mode"),
-        arg_lit0(NULL, "t0", "use protocol T=0 on the contact interface (default)"),
-        arg_lit0(NULL, "t1", "use protocol T=1 on the contact interface"),
+        arg_lit0("w", "wired", "Use the contact interface"),
+        arg_lit0("v", "verbose", "Show details and APDUs and try to read the transaction log"),
+        arg_lit0("a", "apdu", "Show raw APDU requests and responses, even with --summary"),
+        arg_lit0("@", NULL, "Continuous reader mode"),
+        arg_lit0(NULL, "t0", "Use protocol T=0 on the contact interface (default)"),
+        arg_lit0(NULL, "t1", "Use protocol T=1 on the contact interface"),
         arg_lit0(NULL, "select-only", "Stop after application SELECT, before GPO"),
+        arg_lit0(NULL, "summary", "Show the AID, label, GPO template and record count"),
         arg_str0(NULL, "aid", "<hex>", "Select the full application identifier directly"),
         arg_param_end
     };
@@ -3668,22 +3727,16 @@ static int CmdEMVReader(const char *Cmd) {
     emv_reader_options_t options = {
         .channel = arg_get_lit(ctx, 1) ? CC_CONTACT : CC_CONTACTLESS,
         .verbose = arg_get_lit(ctx, 2),
-        .continuous = arg_get_lit(ctx, 3),
-        .use_t0 = arg_get_lit(ctx, 4),
-        .use_t1 = arg_get_lit(ctx, 5),
-        .select_only = arg_get_lit(ctx, 6),
+        .show_apdu = arg_get_lit(ctx, 3),
+        .continuous = arg_get_lit(ctx, 4),
+        .use_t0 = arg_get_lit(ctx, 5),
+        .use_t1 = arg_get_lit(ctx, 6),
+        .select_only = arg_get_lit(ctx, 7),
+        .summary = arg_get_lit(ctx, 8),
     };
-    struct arg_str *aid = arg_get_str(ctx, 7);
-    bool invalid_aid = aid->count && (CLIParamHexToBuf(aid, options.aid, sizeof(options.aid), &options.aid_len) ||
-                                        options.aid_len < EMV_AID_MIN_LEN);
+    bool valid_aid = emv_reader_parse_aid(arg_get_str(ctx, 9), &options);
     CLIParserFree(ctx);
-    if (invalid_aid) {
-        PrintAndLogEx(FAILED, "--aid requires a full application identifier (%d to %d bytes)",
-                      EMV_AID_MIN_LEN, EMV_AID_MAX_LEN);
-        return PM3_EINVARG;
-    }
-
-    return emv_run_reader(&options);
+    return valid_aid ? emv_run_reader(&options) : PM3_EINVARG;
 }
 
 static command_t CommandTable[] =  {
