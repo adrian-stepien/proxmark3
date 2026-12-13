@@ -38,6 +38,7 @@
 #include "emv_tags.h"
 #include "fileutils.h"
 #include "protocols.h"      // ISO7816 APDU return codes
+#include "iso7816/iso7816core.h" // ISO7816_ERR_SHORT_REPLY
 #include "commonutil.h"     // MemBeToUint2byte
 #include <mbedtls/des.h>    // DES
 #include "crypto/libpcrypto.h"
@@ -2837,6 +2838,28 @@ static bool emv_pdol_requests_ttq(const struct tlv *pdol) {
     return false;
 }
 
+typedef struct {
+    const TransactionType_t *modes;
+    size_t count;
+    bool select_next_on_6985;
+} emv_gpo_profiles_t;
+
+static emv_gpo_profiles_t emv_reader_gpo_profiles(const emv_application_t *app, emv_context_t context,
+                                                  bool explicit_aid, const struct tlv *pdol) {
+    static const TransactionType_t legacy[] = {TT_MSD, TT_VSDC, TT_QVSDCMCHIP};
+    static const TransactionType_t visa[] = {TT_QVSDCMCHIP, TT_MSD, TT_VSDC};
+    // Without TTQ, changing the profile would send the same GPO again.
+    bool has_ttq = context != EMV_CONTEXT_CONTACT && emv_pdol_requests_ttq(pdol);
+    if (context == EMV_CONTEXT_KERNEL_3 && GetCardPSVendor(app->aid, app->aid_len) == CV_VISA) {
+        return (emv_gpo_profiles_t) {
+            .modes = visa,
+            .count = explicit_aid && has_ttq ? ARRAYLEN(visa) : 1,
+            .select_next_on_6985 = !explicit_aid,
+        };
+    }
+    return (emv_gpo_profiles_t) {.modes = legacy, .count = has_ttq ? ARRAYLEN(legacy) : 1};
+}
+
 static int emv_reader_build_gpo_data(const struct tlv *pdol, TransactionType_t mode, uint8_t **encoded, size_t *len) {
     *encoded = NULL;
     *len = 0;
@@ -2883,6 +2906,69 @@ static bool emv_reader_take_application(Iso7816CommandChannel channel, emv_appli
     return true;
 }
 
+static bool emv_same_aid(const emv_application_t *a, const emv_application_t *b) {
+    return a->aid_len == b->aid_len && !memcmp(a->aid, b->aid, a->aid_len);
+}
+
+// A reply too short to carry a status word says nothing about the outcome,
+// so it earns the same single retry as a lost exchange.
+static bool emv_reader_retry_directory(int res, int attempt) {
+    return EMVRetryProbe(res, attempt);
+}
+
+static const char *emv_generic_kernel(const emv_application_t *app, char *text, size_t size) {
+    if (!app->from_ppse || !app->has_kernel_id || !app->kernel_id_len ||
+            (app->kernel_id_len == 1 && !app->kernel_id[0]))
+        return "Contactless kernel unknown for this application";
+    if (app->kernel_id_len == 1 && app->kernel_id[0] < 0x40)
+        snprintf(text, size, "Kernel %u (generic decoding)", app->kernel_id[0]);
+    else
+        snprintf(text, size, "Kernel ID %s (generic decoding)", sprint_hex_inrow(app->kernel_id, app->kernel_id_len));
+    return text;
+}
+
+static void emv_reader_match_aid(emv_application_t *requested, const emv_application_t *apps) {
+    const emv_application_t *match = NULL;
+    for (const emv_application_t *app = apps; app; app = app->next) {
+        if (!emv_same_aid(app, requested))
+            continue;
+        // An AID alone cannot distinguish two different kernels.
+        if (match) {
+            emv_context_t context = EMVApplicationContext(CC_CONTACTLESS, app);
+            if (context != EMVApplicationContext(CC_CONTACTLESS, match))
+                return;
+            if (context == EMV_CONTEXT_UNKNOWN && (app->kernel_id_len != match->kernel_id_len ||
+                                                   memcmp(app->kernel_id, match->kernel_id, app->kernel_id_len)))
+                return;
+        }
+        match = app;
+    }
+    if (match) {
+        *requested = *match;
+        requested->next = NULL;
+    }
+}
+
+static bool emv_reader_try_next_application(emv_application_t **apps, const emv_application_t *selected,
+                                            emv_gpo_profiles_t profiles, int res, uint16_t sw) {
+    // Book C-3, section 5.2.2.2: resume application selection on 6985.
+    if (!profiles.select_next_on_6985 || res != PM3_EAPDU_FAIL || sw != 0x6985)
+        return false;
+
+    // Discard only duplicates of the rejected AID/kernel pair.
+    emv_application_t **link = apps;
+    while (*link) {
+        emv_application_t *app = *link;
+        if (emv_same_aid(app, selected) && EMVApplicationContext(CC_CONTACTLESS, app) == EMV_CONTEXT_KERNEL_3) {
+            *link = app->next;
+            free(app);
+        } else {
+            link = &app->next;
+        }
+    }
+    return *apps != NULL;
+}
+
 static const char *emv_reader_label(const emv_application_t *app, struct tlvdb *fci_fields) {
     const struct tlv *label = tlvdb_get_tlv(tlvdb_find(fci_fields, 0x50));
     if (label && label->len && label->len < sizeof(app->label))
@@ -2919,12 +3005,106 @@ static int emv_test_pan_padding(void) {
     return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
 }
 
+static int emv_test_reader_application_retry(void) {
+    static const emv_application_t candidates[] = {
+        {.aid = {0xa0, 0, 0, 0, 4, 0x10, 0x10}, .aid_len = 7, .priority = 2, .from_ppse = true},
+        {.aid = {0xa0, 0, 0, 0, 3, 0x10, 0x10}, .aid_len = 7, .priority = 1, .from_ppse = true},
+        {
+            .aid = {0xa0, 0, 0, 0, 3, 0x10, 0x10}, .aid_len = 7, .priority = 3, .from_ppse = true,
+            .has_kernel_id = true, .kernel_id = {3}, .kernel_id_len = 1
+        },
+        {
+            .aid = {0xa0, 0, 0, 0, 3, 0x10, 0x10}, .aid_len = 7, .priority = 4, .from_ppse = true,
+            .has_kernel_id = true, .kernel_id = {2}, .kernel_id_len = 1
+        },
+    };
+    emv_application_t *apps = NULL;
+    emv_application_t **tail = &apps;
+    for (size_t i = 0; i < ARRAYLEN(candidates); i++) {
+        emv_application_t *node = malloc(sizeof(*node));
+        if (!node) {
+            EMVFreeApplications(apps);
+            return PM3_EMALLOC;
+        }
+        *node = candidates[i];
+        *tail = node;
+        tail = &node->next;
+    }
+
+    emv_application_t generic = {.from_ppse = true, .has_kernel_id = true, .kernel_id = {4}, .kernel_id_len = 1};
+    char kernel[64];
+    bool valid = EMVApplicationContext(CC_CONTACTLESS, &generic) == EMV_CONTEXT_UNKNOWN &&
+                 !strcmp(emv_generic_kernel(&generic, kernel, sizeof(kernel)), "Kernel 4 (generic decoding)") &&
+                 emv_reader_retry_directory(ISO7816_ERR_SHORT_REPLY, 0) &&
+                 !emv_reader_retry_directory(ISO7816_ERR_SHORT_REPLY, 1) && !emv_reader_retry_directory(PM3_EOPABORTED, 0) &&
+                 emv_reader_retry_directory(PM3_ECARDEXCHANGE, 0) && !emv_reader_retry_directory(PM3_ECARDEXCHANGE, 1) &&
+                 emv_reader_retry_directory(PM3_ETIMEOUT, 0) && !emv_reader_retry_directory(PM3_ETIMEOUT, 1) &&
+                 !emv_reader_retry_directory(PM3_EAPDU_FAIL, 0) && !emv_reader_retry_directory(PM3_SUCCESS, 0);
+    emv_application_t selected;
+    valid = valid && emv_reader_take_application(CC_CONTACTLESS, &apps, &selected) && selected.priority == 1;
+    if (valid) {
+        emv_application_t requested = {.aid = {0xa0, 0, 0, 0, 3, 0x10, 0x10}, .aid_len = 7};
+        emv_reader_match_aid(&requested, apps);
+        emv_context_t context = EMVApplicationContext(CC_CONTACTLESS, &selected);
+        emv_gpo_profiles_t automatic = emv_reader_gpo_profiles(&selected, context, false, NULL);
+        emv_gpo_profiles_t direct = emv_reader_gpo_profiles(&selected, context, true, NULL);
+        valid = EMVApplicationContext(CC_CONTACTLESS, &requested) == EMV_CONTEXT_UNKNOWN &&
+                !emv_reader_try_next_application(&apps, &selected, direct, PM3_EAPDU_FAIL, 0x6985) &&
+                !emv_reader_try_next_application(&apps, &selected, automatic, PM3_EAPDU_FAIL, 0) &&
+                !emv_reader_try_next_application(&apps, &selected, automatic, PM3_EAPDU_FAIL, 0x6986) &&
+                !emv_reader_try_next_application(&apps, &selected, automatic, PM3_EWRONGANSWER, 0x6985);
+
+        valid = valid && emv_reader_try_next_application(&apps, &selected, automatic, PM3_EAPDU_FAIL, 0x6985) &&
+                emv_reader_take_application(CC_CONTACTLESS, &apps, &selected) && selected.priority == 2 &&
+                emv_reader_take_application(CC_CONTACTLESS, &apps, &selected) && selected.priority == 4 && !apps;
+    }
+    EMVFreeApplications(apps);
+    PrintAndLogEx(valid ? SUCCESS : FAILED, "EMV reader application retry %s", valid ? "passed" : "failed");
+    return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
 static int emv_test_reader_gpo_data(void) {
+    const emv_application_t visa = {.aid = {0xa0, 0, 0, 0, 3, 0x10, 0x10}, .aid_len = 7, .from_ppse = true};
+    const emv_application_t mastercard = {.aid = {0xa0, 0, 0, 0, 4, 0x10, 0x10}, .aid_len = 7, .from_ppse = true};
+    const emv_application_t requested = {.aid = {0xa0, 0, 0, 0, 3, 0x10, 0x10}, .aid_len = 7};
+    emv_application_t direct = requested;
+    emv_reader_match_aid(&direct, &visa);
+    static const uint8_t fields[] = {0x9f, 0x02, 2, 0x9f, 0x66, 4};
+    const struct tlv pdol = {EMV_PDOL, sizeof(fields), fields};
+    const struct {
+        const emv_application_t *app;
+        Iso7816CommandChannel channel;
+        bool explicit_aid;
+        size_t count;
+        uint8_t ttq[3];
+    } cases[] = {
+        {&visa, CC_CONTACTLESS, false, 1, {0x26}},
+        {&direct, CC_CONTACTLESS, true, 3, {0x26, 0x86, 0x46}},
+        {&requested, CC_CONTACTLESS, true, 3, {0x86, 0x46, 0x26}},
+        {&mastercard, CC_CONTACTLESS, false, 3, {0x86, 0x46, 0x26}},
+        {&requested, CC_CONTACT, true, 1, {0x86}},
+    };
+    bool valid = true;
+    for (size_t i = 0; valid && i < ARRAYLEN(cases); i++) {
+        emv_context_t context = EMVApplicationContext(cases[i].channel, cases[i].app);
+        emv_gpo_profiles_t profiles = emv_reader_gpo_profiles(cases[i].app, context, cases[i].explicit_aid, &pdol);
+        valid = profiles.count == cases[i].count &&
+                emv_reader_gpo_profiles(cases[i].app, context, cases[i].explicit_aid, NULL).count == 1;
+        for (size_t j = 0; valid && j < profiles.count; j++) {
+            const uint8_t expected[] = {0x83, 0x06, 0x01, 0x00, cases[i].ttq[j], 0, 0, 0};
+            uint8_t *encoded = NULL;
+            size_t len = 0;
+            valid = emv_reader_build_gpo_data(&pdol, profiles.modes[j], &encoded, &len) == PM3_SUCCESS &&
+                    len == sizeof(expected) && !memcmp(encoded, expected, len);
+            free(encoded);
+        }
+    }
+
     uint8_t large_field[] = {0x9f, 0x37, 252};
     const struct tlv large_pdol = {EMV_PDOL, sizeof(large_field), large_field};
     uint8_t *encoded = NULL;
     size_t len = 0;
-    bool valid = emv_reader_build_gpo_data(&large_pdol, TT_MSD, &encoded, &len) == PM3_SUCCESS &&
+    valid = valid && emv_reader_build_gpo_data(&large_pdol, TT_MSD, &encoded, &len) == PM3_SUCCESS &&
             len == UINT8_MAX && !memcmp(encoded, (uint8_t[]) {0x83, 0x81, 0xfc}, 3);
     free(encoded);
     large_field[2]++;
@@ -3002,6 +3182,9 @@ static int CmdEMVTest(const char *Cmd) {
     if (res != PM3_SUCCESS)
         return res;
     res = emv_test_reader_gpo_data();
+    if (res != PM3_SUCCESS)
+        return res;
+    res = emv_test_reader_application_retry();
     if (res != PM3_SUCCESS)
         return res;
     return ExecuteCryptoTests(true, ignoreTimeTest, runSlowTests);
@@ -3291,19 +3474,17 @@ out:
     return ret;
 }
 
-static int emv_reader_gpo(Iso7816CommandChannel channel, const struct tlv *pdol,
+static int emv_reader_gpo(Iso7816CommandChannel channel, const struct tlv *pdol, emv_gpo_profiles_t profiles,
                           uint8_t *buf, size_t capacity, size_t *len, uint16_t *sw,
                           struct tlvdb **gpo) {
     *gpo = NULL;
     *sw = 0;
-    static const TransactionType_t modes[] = {TT_MSD, TT_VSDC, TT_QVSDCMCHIP};
-    size_t mode_count = channel == CC_CONTACTLESS && emv_pdol_requests_ttq(pdol) ? ARRAYLEN(modes) : 1;
     int res = PM3_EWRONGANSWER;
-    for (size_t i = 0; i < mode_count; i++) {
+    for (size_t i = 0; i < profiles.count; i++) {
         uint8_t *encoded = NULL;
         size_t encoded_len = 0;
         *sw = 0;
-        res = emv_reader_build_gpo_data(pdol, modes[i], &encoded, &encoded_len);
+        res = emv_reader_build_gpo_data(pdol, profiles.modes[i], &encoded, &encoded_len);
         if (res != PM3_SUCCESS)
             return res;
 
@@ -3401,7 +3582,7 @@ static int emv_reader_select_directory(bool activate, uint8_t number, emv_applic
         EMVFreeApplications(*apps);
         *apps = NULL;
         // Reactivation loses the directory. Retry the whole selection once.
-        if (res != PM3_ECARDEXCHANGE || attempt) {
+        if (!emv_reader_retry_directory(res, attempt)) {
             if (!rejection->sw && rejected.sw)
                 *rejection = rejected;
             return res;
@@ -3449,6 +3630,29 @@ static int emv_reader_find_application(Iso7816CommandChannel channel, emv_applic
         PrintAndLogEx(FAILED, "SELECT failed for %s: %04X - %s", sprint_hex_inrow(app->aid, app->aid_len),
                       sw, GetAPDUCodeDescription(sw >> 8, sw & 0xff));
     return res;
+}
+
+static int emv_reader_select_aid(const emv_reader_options_t *options, emv_application_t *app,
+                                 struct tlvdb **fci, uint16_t *sw) {
+    app->aid_len = options->aid_len;
+    memcpy(app->aid, options->aid, app->aid_len);
+    bool activate = true;
+    if (options->channel == CC_CONTACTLESS && !options->select_only) {
+        for (int attempt = 0; ; attempt++) {
+            emv_application_t *apps = NULL;
+            int res = EMVReadDirectoryCandidates(true, 2, &apps);
+            if (res == PM3_SUCCESS) {
+                emv_reader_match_aid(app, apps);
+                activate = false;
+            }
+            EMVFreeApplications(apps);
+            if (res == PM3_EOPABORTED || res == PM3_EMALLOC)
+                return res;
+            if (!emv_reader_retry_directory(res, attempt))
+                break;
+        }
+    }
+    return emv_reader_select(options->channel, activate, app, fci, sw, true);
 }
 
 static bool IfPm3EmvReader(void) {
@@ -3566,6 +3770,9 @@ static int emv_run_reader(const emv_reader_options_t *options) {
     int res = 0;
     uint16_t sw = 0;
     char status[sizeof("status FFFF")];
+    emv_application_t *apps = NULL;
+    bool try_next = false;
+
     do {
         if (options->continuous && kbd_enter_pressed()) {
             break;
@@ -3574,9 +3781,8 @@ static int emv_run_reader(const emv_reader_options_t *options) {
         emv_application_t app = {0};
         struct tlvdb *fci = NULL;
         if (options->aid_len) {
-            app.aid_len = options->aid_len;
-            memcpy(app.aid, options->aid, app.aid_len);
-            res = emv_reader_select(channel, true, &app, &fci, &sw, true);
+            sw = 0;
+            res = emv_reader_select_aid(options, &app, &fci, &sw);
             if (res != PM3_SUCCESS) {
                 PrintAndLogEx(FAILED, "Application SELECT failed (error %d, %s)", res,
                               emv_format_reply_status(sw, status, sizeof(status)));
@@ -3586,10 +3792,15 @@ static int emv_run_reader(const emv_reader_options_t *options) {
                 continue;
             }
         } else {
-            emv_application_t *apps = NULL;
             emv_select_rejection_t rejection = {0};
-            res = emv_reader_find_application(channel, &apps, &app, &fci, &rejection);
-            EMVFreeApplications(apps);
+            if (try_next) {
+                try_next = false;
+                res = emv_reader_select_candidate(channel, &apps, &app, &fci, 2, &rejection);
+            } else {
+                EMVFreeApplications(apps);
+                apps = NULL;
+                res = emv_reader_find_application(channel, &apps, &app, &fci, &rejection);
+            }
             if (res != PM3_SUCCESS) {
                 if (res == PM3_ENODATA && rejection.sw) {
                     PrintAndLogEx(FAILED, "SELECT failed for %s (advertised by %s): %04X - %s",
@@ -3655,20 +3866,32 @@ static int emv_run_reader(const emv_reader_options_t *options) {
         }
 
         const struct tlv *pdol = tlvdb_get_tlv(tlvdb_find(fci_fields, EMV_PDOL));
+        emv_context_t context = EMVApplicationContext(channel, &app);
+        if (context == EMV_CONTEXT_UNKNOWN) {
+            char kernel[64];
+            PrintAndLogEx(INFO, "%s", emv_generic_kernel(&app, kernel, sizeof(kernel)));
+        }
+        emv_gpo_profiles_t profiles = emv_reader_gpo_profiles(&app, context, options->aid_len != 0, pdol);
         struct tlvdb *gpo = NULL;
-        res = emv_reader_gpo(channel, pdol, buf, sizeof(buf), &len, &sw, &gpo);
+        res = emv_reader_gpo(channel, pdol, profiles, buf, sizeof(buf), &len, &sw, &gpo);
+        try_next = emv_reader_try_next_application(&apps, &app, profiles, res, sw);
 
-        if (res != PM3_SUCCESS)
+        if (try_next)
+            PrintAndLogEx(INFO, "GPO rejected (%04X), trying the next application", sw);
+        else if (res != PM3_SUCCESS)
             PrintAndLogEx(FAILED, "GPO failed (error %d, %s)", res,
                           emv_format_reply_status(sw, status, sizeof(status)));
-        else if (!EMVCheckGPOContext(gpo, EMVApplicationContext(channel, &app)))
+        else if (!EMVCheckGPOContext(gpo, context))
             res = PM3_EWRONGANSWER;
 
         if (res != PM3_SUCCESS) {
             tlvdb_free(gpo);
             tlvdb_free(log_format);
             tlvdb_free(fci);
-            DropFieldEx(channel);
+            if (res == PM3_EOPABORTED)
+                break;
+            if (!try_next)
+                DropFieldEx(channel);
             continue;
         }
         if (options->summary)
@@ -3690,8 +3913,9 @@ static int emv_run_reader(const emv_reader_options_t *options) {
         if (res == PM3_EOPABORTED)
             break;
         PrintAndLogEx(INFO, "");
-    } while (options->continuous);
+    } while (try_next || options->continuous);
 
+    EMVFreeApplications(apps);
     DropFieldEx(channel);
 
     SetAPDULogging(old_logging);

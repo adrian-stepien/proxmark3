@@ -125,6 +125,8 @@ For contactless reads, `emv reader` tries PPSE applications in priority order. I
 
 `emv reader --aid A0000000041010 --select-only` selects the specified AID and stops before GET PROCESSING OPTIONS (GPO). Omit `--select-only` to continue reading that application.
 
+For Visa Kernel 3, `emv reader` tries qVSDC first. If GPO returns `6985` during automatic selection, the reader tries the next eligible application. With `--aid` it stays on the requested application and can try other profiles if the card requests TTQ (`9F66`).
+
 `emv reader` reports GPO failures and identifies missing records by SFI and record number. `No separate records advertised` means the Application File Locator (AFL) is empty or missing.
 
 `emv reader --summary` reads the same records as a normal read and shows the selected AID, label, GPO template and record count.

@@ -329,6 +329,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 - Added summaries to `emv pse` and `emv reader` (@adrian-stepien)
 - Fixed `emv scan` - a response with EMV padding between TLV elements is saved like an unpadded one instead of being rejected (@adrian-stepien)
 - Fixed `emv search` - retry the same AID once after a short SELECT reply (error 200) (@adrian-stepien)
+- Fixed `emv reader` - try qVSDC first for Visa Kernel 3 and retry the directory lookup once after a short SELECT reply (@adrian-stepien)
 - Fixed `data print`, `rawdemod`, `manrawdecode`, `biphaserawdecode` - bits cut after about 1400, a buffer overflow above 3350 (@matrix)
 - Fixed `data print -o` - above 255 it was cut to 8 bits, past the DemodBuffer it read, and with `-i` wrote, out of bounds (@matrix)
 - Fixed `data manrawdecode` - EM410x IDs are decoded again (@matrix)
