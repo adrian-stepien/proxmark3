@@ -24,6 +24,7 @@
 
 #include "emv_tags.h"
 #include "emv/dol.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "commonutil.h"
@@ -35,6 +36,7 @@ enum emv_tag_t {
     EMV_TAG_DOL,
     EMV_TAG_CVM_LIST,
     EMV_TAG_AFL,
+    EMV_TAG_AUC,
     EMV_TAG_STRING,
     EMV_TAG_NUMERIC,
     EMV_TAG_COMPRESSED_NUMERIC,
@@ -65,27 +67,28 @@ static const struct emv_tag_bit EMV_AIP[] = {
     { EMV_BIT(1, 4), "Terminal risk management is to be performed" },
     { EMV_BIT(1, 3), "Issuer authentication is supported" },
     { EMV_BIT(1, 2), "Reserved for use by the EMV Contactless Specifications" },
-    { EMV_BIT(1, 1), "CDA supported (Combined Dynamic Data Authentication / Application Cryptogram Generation)" },
-    { EMV_BIT(2, 8), "MSD is supported (Magnetic Stripe Data)" },
+    { EMV_BIT(1, 1), "CDA supported" },
+    { EMV_BIT(2, 8), "Defined by the contactless kernel" },
     { EMV_BIT(2, 7), "Reserved for use by the EMV Contactless Specifications" },
     { EMV_BIT(2, 6), "Reserved for use by the EMV Contactless Specifications" },
     { EMV_BIT(2, 1), "Reserved for use by the EMV Contactless Specifications" },
     EMV_BIT_FINISH,
 };
 
-static const struct emv_tag_bit EMV_AUC[] = {
-    { EMV_BIT(1, 8), "Valid for domestic cash transactions" },
-    { EMV_BIT(1, 7), "Valid for international cash transactions" },
-    { EMV_BIT(1, 6), "Valid for domestic goods" },
-    { EMV_BIT(1, 5), "Valid for international goods" },
-    { EMV_BIT(1, 4), "Valid for domestic services" },
-    { EMV_BIT(1, 3), "Valid for international services" },
-    { EMV_BIT(1, 2), "Valid for ATMs" },
-    { EMV_BIT(1, 1), "Valid at terminals other than ATMs" },
-    { EMV_BIT(2, 8), "Domestic cashback allowed" },
-    { EMV_BIT(2, 7), "International cashback allowed" },
-    EMV_BIT_FINISH,
+// Book 3 v4.4, Annex C2, Table 42.
+static const struct {
+    const char *name;
+    unsigned int domestic;
+    unsigned int international;
+    bool kernel3;
+} EMV_AUC[] = {
+    { "Cash", EMV_BIT(1, 8), EMV_BIT(1, 7), true },
+    { "Goods", EMV_BIT(1, 6), EMV_BIT(1, 5), false },
+    { "Services", EMV_BIT(1, 4), EMV_BIT(1, 3), false },
+    { "Cashback", EMV_BIT(2, 8), EMV_BIT(2, 7), true },
 };
+#define EMV_AUC_ATM EMV_BIT(1, 2)
+#define EMV_AUC_OTHER_TERMINAL EMV_BIT(1, 1)
 
 static const struct emv_tag_bit EMV_TVR[] = {
     { EMV_BIT(1, 8), "Offline data authentication was not performed" },
@@ -122,11 +125,12 @@ static const struct emv_tag_bit EMV_TVR[] = {
     EMV_BIT_FINISH,
 };
 
+// Book C-3 v2.11, Annex A.2.
 static const struct emv_tag_bit EMV_CTQ[] = {
     { EMV_BIT(1, 8), "Online PIN Required" },
     { EMV_BIT(1, 7), "Signature Required" },
     { EMV_BIT(1, 6), "Go Online if Offline Data Authentication Fails and Reader is online capable" },
-    { EMV_BIT(1, 5), "Switch Interface if Offline Data Authentication fails and Reader supports VIS" },
+    { EMV_BIT(1, 5), "Switch interface if offline data authentication fails and the reader supports contact chip" },
     { EMV_BIT(1, 4), "Go Online if Application Expired" },
     { EMV_BIT(1, 3), "Switch Interface for Cash Transactions" },
     { EMV_BIT(1, 2), "Switch Interface for Cashback Transactions" },
@@ -252,7 +256,7 @@ static const struct emv_tag emv_tags[] = {
     { 0x9f03,   "Amount, Other (Numeric)",                                     EMV_TAG_NUMERIC,  NULL },
     { 0x9f04,   "Amount, Other (Binary)",                                      EMV_TAG_GENERIC,  NULL },
     { 0x9f05,   "Application Discretionary Data",                              EMV_TAG_GENERIC,  NULL },
-    { 0x9f07,   "Application Usage Control",                                   EMV_TAG_BITMASK,  &EMV_AUC },
+    { 0x9f07,   "Application Usage Control",                                   EMV_TAG_AUC,      NULL },
     { 0x9f08,   "Application Version Number",                                  EMV_TAG_GENERIC,  NULL },
     { 0x9f09,   "Application Version Number - terminal",                       EMV_TAG_GENERIC,  NULL },
     { 0x9f0a,   "Application Selection Registered Proprietary Data",           EMV_TAG_GENERIC,  NULL }, // https://blog.ul-ts.com/posts/electronic-card-identifier-one-more-step-for-mif-compliance/
@@ -336,7 +340,7 @@ static const struct emv_tag emv_tags[] = {
     { 0x9f59,   "Consecutive Transaction Counter Upper Limit (CTCUL)",         EMV_TAG_GENERIC,  NULL },
     { 0x9f5A,   "Application Program Identifier",                              EMV_TAG_GENERIC,  NULL },
     { 0x9f5b,   "Issuer Script Results",                                       EMV_TAG_GENERIC,  NULL },
-    { 0x9f5c,   "Cumulative Total Transaction Amount Upper Limit (CTTAUL)",    EMV_TAG_GENERIC,  NULL },
+    { 0x9f5c,   "Cumulative Total Transaction Amount Upper Limit (CTTAUL) / DS Requested Operator ID", EMV_TAG_GENERIC, NULL },
     { 0x9f5d,   "Application Capabilities Information",                        EMV_TAG_GENERIC,  NULL },
     { 0x9f5e,   "Data Storage Identifier",                                     EMV_TAG_GENERIC,  NULL },
     { 0x9f5f,   "DS Slot Availability",                                        EMV_TAG_GENERIC,  NULL },
@@ -486,6 +490,89 @@ static void emv_tag_dump_bitmask(const struct tlv *tlv, const struct emv_tag *ta
     }
 }
 
+static bool emv_bit_is_set(const struct tlv *tlv, unsigned int bit) {
+    size_t byte = bit / 8;
+    return byte < tlv->len && (tlv->value[byte] & (0x80 >> (bit % 8)));
+}
+
+bool emv_print_kernel3_ctq(const struct tlvdb *gpo, bool visa) {
+    struct tlvdb *node = tlvdb_find(tlvdb_elm_get_children(gpo), 0x9f6c);
+    if (!node)
+        return true;
+
+    const struct tlv *ctq = tlvdb_get_tlv(node);
+    if (ctq->len != 2 || tlvdb_find_next(node, ctq->tag)) {
+        PrintAndLogEx(FAILED, "Invalid Card Transaction Qualifiers (9F6C) in GPO");
+        return false;
+    }
+
+    PrintAndLogEx(INFO, "Card Transaction Qualifiers (9F6C, GPO): %02X %02X", ctq->value[0], ctq->value[1]);
+    if (ctq->value[0] == 0 && ctq->value[1] == 0)
+        PrintAndLogEx(INFO, "  No CTQ flags set");
+    for (const struct emv_tag_bit *bit = EMV_CTQ; bit->name; bit++) {
+        if (emv_bit_is_set(ctq, bit->bit))
+            PrintAndLogEx(INFO, "  %s", bit->name);
+    }
+    // Visa VCPS 2.2, Appendix D, assigns byte 1 bit 1. Book C-3 v2.11 reserves it.
+    if (emv_bit_is_set(ctq, EMV_BIT(1, 1))) {
+        if (visa)
+            PrintAndLogEx(INFO, "  Not valid for contactless ATM transactions");
+        else
+            PrintAndLogEx(WARNING, "  Reserved CTQ bit set (byte 1, bit 1)");
+    }
+    if (ctq->value[1] & 0x3f)
+        PrintAndLogEx(WARNING, "  Reserved CTQ bits set (byte 2, mask %02X)", ctq->value[1] & 0x3f);
+    return true;
+}
+
+void emv_print_aip(const struct tlv *aip, emv_context_t context) {
+    const char *profile = "";
+    if (context == EMV_CONTEXT_CONTACT)
+        profile = " (contact)";
+    else if (context == EMV_CONTEXT_KERNEL_2)
+        profile = " (Kernel 2)";
+    else if (context == EMV_CONTEXT_KERNEL_3)
+        profile = " (Kernel 3)";
+    PrintAndLogEx(INFO, "AIP (82): %02X %02X%s", aip->value[0], aip->value[1], profile);
+
+    // Book C-3 v2.11, Annex A.2 and Annex C.
+    if (context == EMV_CONTEXT_KERNEL_3) {
+        if (emv_bit_is_set(aip, EMV_BIT(1, 6)))
+            PrintAndLogEx(INFO, "  DDA supported (used by fDDA)");
+        if (emv_bit_is_set(aip, EMV_BIT(2, 8)))
+            PrintAndLogEx(INFO, "  Legacy mag-stripe mode supported");
+        if (emv_bit_is_set(aip, EMV_BIT(2, 7)))
+            PrintAndLogEx(INFO, "  Mobile phone");
+        if (emv_bit_is_set(aip, EMV_BIT(2, 6)))
+            PrintAndLogEx(INFO, "  Contactless transaction");
+        return;
+    }
+    if (context != EMV_CONTEXT_CONTACT && context != EMV_CONTEXT_KERNEL_2)
+        return;
+
+    // Book 3 v4.4, Annex C1 and Book C-2 v2.8, Annex A.1.16.
+    // https://www.emvco.com/emvco-website-search/?post_id=91725&type=specifications
+    if (context == EMV_CONTEXT_CONTACT && emv_bit_is_set(aip, EMV_BIT(1, 8)))
+        PrintAndLogEx(INFO, "  XDA supported");
+
+    for (const struct emv_tag_bit *bit = EMV_AIP; bit->name; bit++) {
+        if (!emv_bit_is_set(aip, bit->bit))
+            continue;
+        if (bit->bit == EMV_BIT(1, 2)) {
+            if (context == EMV_CONTEXT_KERNEL_2)
+                PrintAndLogEx(INFO, "  On-device cardholder verification supported");
+        } else if (bit->bit < EMV_BIT(2, 8)) {
+            PrintAndLogEx(INFO, "  %s", bit->name);
+        }
+    }
+    if (context == EMV_CONTEXT_KERNEL_2) {
+        if (emv_bit_is_set(aip, EMV_BIT(2, 8)))
+            PrintAndLogEx(INFO, "  EMV mode supported");
+        if (emv_bit_is_set(aip, EMV_BIT(2, 1)))
+            PrintAndLogEx(INFO, "  Relay resistance protocol supported");
+    }
+}
+
 static void emv_tag_dump_dol(const struct tlv *tlv, const struct emv_tag *tag, int level) {
     const unsigned char *buf = tlv->value;
     size_t left = tlv->len;
@@ -522,10 +609,6 @@ static void emv_tag_dump_yymmdd(const struct tlv *tlv, const struct emv_tag *tag
                   tlv_value_numeric(tlv, 2, 4),
                   tlv_value_numeric(tlv, 4, 6)
                  );
-}
-
-static uint32_t emv_get_binary(const unsigned char *S) {
-    return (S[0] << 24) | (S[1] << 16) | (S[2] << 8) | (S[3] << 0);
 }
 
 // https://github.com/binaryfoo/emv-bertlv/blob/master/src/main/resources/fields/visa-cvr.txt
@@ -648,105 +731,150 @@ static void emv_tag_dump_cid(const struct tlv *tlv, const struct emv_tag *tag, i
     }
 }
 
-static void emv_tag_dump_cvm_list(const struct tlv *tlv, const struct emv_tag *tag, int level) {
-    uint32_t X, Y;
-    int i;
-
-    if (tlv->len < 10 || tlv->len % 2) {
-        PrintAndLogEx(INFO, "%*s    INVALID!", (level * 4), " ");
-        return;
+static bool emv_print_usage_fields(const struct tlv *usage, int level, bool kernel3) {
+    if (usage->len != 2) {
+        PrintAndLogEx(FAILED, "Invalid Application Usage Control (9F07)");
+        return false;
     }
 
-    X = emv_get_binary(tlv->value);
-    Y = emv_get_binary(tlv->value + 4);
-
-    PrintAndLogEx(INFO, "%*s" NOLF, (level * 4), " ");
-    PrintAndLogEx(NORMAL, "    X: %u", X);
-    PrintAndLogEx(INFO, "%*s" NOLF, (level * 4), " ");
-    PrintAndLogEx(NORMAL, "    Y: %u", Y);
-
-    for (i = 8; i < tlv->len; i += 2) {
-        const char *method;
-        const char *condition;
-
-        switch (tlv->value[i] & 0x3f) {
-            case 0x0:
-                method = "Fail CVM processing";
-                break;
-            case 0x1:
-                method = "Plaintext PIN verification performed by ICC";
-                break;
-            case 0x2:
-                method = "Enciphered PIN verified online";
-                break;
-            case 0x3:
-                method = "Plaintext PIN verification performed by ICC and signature (paper)";
-                break;
-            case 0x4:
-                method = "Enciphered PIN verification performed by ICC";
-                break;
-            case 0x5:
-                method = "Enciphered PIN verification performed by ICC and signature (paper)";
-                break;
-            case 0x1e:
-                method = "Signature (paper)";
-                break;
-            case 0x1f:
-                method = "No CVM required";
-                break;
-            case 0x3f:
-                method = "NOT AVAILABLE!";
-                break;
-            default:
-                method = "Unknown";
-                break;
-        }
-
-        switch (tlv->value[i + 1]) {
-            case 0x00:
-                condition = "Always";
-                break;
-            case 0x01:
-                condition = "If unattended cash";
-                break;
-            case 0x02:
-                condition = "If not unattended cash and not manual cash and not purchase with cashback";
-                break;
-            case 0x03:
-                condition = "If terminal supports the CVM";
-                break;
-            case 0x04:
-                condition = "If manual cash";
-                break;
-            case 0x05:
-                condition = "If purchase with cashback";
-                break;
-            case 0x06:
-                condition = "If transaction is in the application currency and is under X value";
-                break;
-            case 0x07:
-                condition = "If transaction is in the application currency and is over X value";
-                break;
-            case 0x08:
-                condition = "If transaction is in the application currency and is under Y value";
-                break;
-            case 0x09:
-                condition = "If transaction is in the application currency and is over Y value";
-                break;
-            default:
-                condition = "Unknown";
-                break;
-        }
-
-        PrintAndLogEx(INFO, "%*s" NOLF, (level * 4), " ");
-        PrintAndLogEx(NORMAL, "    %02x %02x: '%s' '%s' and '%s' if this CVM is unsuccessful",
-                      tlv->value[i],
-                      tlv->value[i + 1],
-                      method,
-                      condition,
-                      (tlv->value[i] & 0x40) ? "continue" : "fail"
-                     );
+    int indent = level * 4 + 2;
+    PrintAndLogEx(INFO, "%*s%-8s  %-8s  %s", indent, "", "Use", "Domestic", "International");
+    // Book C-3, Annex A.2: goods and services bits are unused by Kernel 3.
+    for (size_t i = 0; i < ARRAYLEN(EMV_AUC); i++) {
+        if (kernel3 && !EMV_AUC[i].kernel3)
+            continue;
+        PrintAndLogEx(INFO, "%*s%-8s  %-8s  %s", indent, "", EMV_AUC[i].name,
+                      emv_bit_is_set(usage, EMV_AUC[i].domestic) ? "Yes" : "No",
+                      emv_bit_is_set(usage, EMV_AUC[i].international) ? "Yes" : "No");
     }
+    const char *atm = emv_bit_is_set(usage, EMV_AUC_ATM) ? "Yes" : "No";
+    if (kernel3)
+        PrintAndLogEx(INFO, "%*sContact chip ATMs: %s", indent, "", atm);
+    else
+        PrintAndLogEx(INFO, "%*sATMs: %s   Other terminals: %s", indent, "", atm,
+                      emv_bit_is_set(usage, EMV_AUC_OTHER_TERMINAL) ? "Yes" : "No");
+    return true;
+}
+
+bool emv_print_application_usage(const struct tlv *usage, emv_context_t context) {
+    if (context == EMV_CONTEXT_UNKNOWN && usage->len == 2) {
+        PrintAndLogEx(INFO, "Application usage (9F07): %02X %02X (kernel unknown)", usage->value[0], usage->value[1]);
+        return true;
+    }
+    bool kernel3 = context == EMV_CONTEXT_KERNEL_3;
+    PrintAndLogEx(INFO, "Application usage (9F07%s)", kernel3 ? ", Kernel 3" : "");
+    return emv_print_usage_fields(usage, 0, kernel3);
+}
+
+// Book 3 v4.4, Annex C3, Tables 43 and 44.
+// https://www.emvco.com/specifications/book-3-application-specification-2/
+static const char *const EMV_CVM_METHODS[] = {
+    [0x00] = "Fail CVM processing",
+    [0x01] = "Offline plaintext PIN",
+    [0x02] = "Online enciphered PIN",
+    [0x03] = "Offline plaintext PIN and signature",
+    [0x04] = "Offline enciphered PIN",
+    [0x05] = "Offline enciphered PIN and signature",
+    [0x06] = "Offline facial biometric",
+    [0x07] = "Online facial biometric",
+    [0x08] = "Offline finger biometric",
+    [0x09] = "Online finger biometric",
+    [0x0a] = "Offline palm biometric",
+    [0x0b] = "Online palm biometric",
+    [0x0c] = "Offline iris biometric",
+    [0x0d] = "Online iris biometric",
+    [0x0e] = "Offline voice biometric",
+    [0x0f] = "Online voice biometric",
+    [0x1e] = "Signature",
+    [0x1f] = "No CVM required",
+};
+
+static const char *const EMV_CVM_CONDITIONS[] = {
+    [0x00] = "Always",
+    [0x01] = "Unattended cash",
+    [0x02] = "Other than unattended cash, manual cash or cashback",
+    [0x03] = "Terminal supports the method",
+    [0x04] = "Manual cash",
+    [0x05] = "Purchase with cashback",
+    [0x06] = "Below X in the application currency",
+    [0x07] = "Above X in the application currency",
+    [0x08] = "Below Y in the application currency",
+    [0x09] = "Above Y in the application currency",
+};
+
+#define EMV_CVM_AMOUNTS_LEN 8
+#define EMV_CVM_RULE_LEN 2
+#define EMV_CVM_METHOD_MASK 0x3f
+#define EMV_CVM_TRY_NEXT 0x40
+#define EMV_CVM_RESERVED 0x80
+
+bool emv_print_cvm_list(const struct tlv *cvm, int level) {
+    int indent = level * 4 + 2;
+    if (cvm->len < EMV_CVM_AMOUNTS_LEN || (cvm->len - EMV_CVM_AMOUNTS_LEN) % EMV_CVM_RULE_LEN) {
+        PrintAndLogEx(FAILED, "%*sInvalid cardholder verification list", indent, "");
+        return false;
+    }
+    if (cvm->len == EMV_CVM_AMOUNTS_LEN) {
+        PrintAndLogEx(INFO, "%*sNo rules listed", indent, "");
+        return true;
+    }
+
+    const uint8_t *rules = cvm->value + EMV_CVM_AMOUNTS_LEN;
+    size_t rule_count = (cvm->len - EMV_CVM_AMOUNTS_LEN) / EMV_CVM_RULE_LEN;
+    char range[48];
+    char divider[sizeof(range)];
+    int range_width = snprintf(range, sizeof(range), "%zu-%zu", rule_count, rule_count);
+    memset(divider, '-', range_width + 1);
+    divider[range_width + 1] = '\0';
+    PrintAndLogEx(INFO, "%*s%*s | Code  | Method                               | On failure",
+                  indent, "", range_width, "#");
+    PrintAndLogEx(INFO, "%*s%s+-------+--------------------------------------+-----------",
+                  indent, "", divider);
+
+    bool shows_amount = false;
+    bool valid = true;
+    for (size_t first = 0, last; first < rule_count; first = last + 1) {
+        const uint8_t *rule = rules + first * EMV_CVM_RULE_LEN;
+        last = first;
+        while (last + 1 < rule_count &&
+                memcmp(rule, rules + (last + 1) * EMV_CVM_RULE_LEN, EMV_CVM_RULE_LEN) == 0)
+            last++;
+        if (last == first)
+            snprintf(range, sizeof(range), "%zu", first + 1);
+        else
+            snprintf(range, sizeof(range), "%zu-%zu", first + 1, last + 1);
+
+        uint8_t method_byte = rule[0];
+        uint8_t method = method_byte & EMV_CVM_METHOD_MASK;
+        uint8_t condition = rule[1];
+        if ((method_byte & EMV_CVM_RESERVED) || method == EMV_CVM_METHOD_MASK) {
+            PrintAndLogEx(WARNING, "%*s%s. Invalid rule encoding (%02X %02X)", indent, "", range, method_byte, condition);
+            valid = false;
+            continue;
+        }
+        const char *method_name = method < ARRAYLEN(EMV_CVM_METHODS) ? EMV_CVM_METHODS[method] : NULL;
+        const char *condition_name;
+        if (condition < ARRAYLEN(EMV_CVM_CONDITIONS))
+            condition_name = EMV_CVM_CONDITIONS[condition];
+        else if (condition < 0x80)
+            condition_name = "Reserved by EMV";
+        else
+            condition_name = "Payment-system-specific";
+        if (condition >= 0x06 && condition <= 0x09)
+            shows_amount = true;
+
+        // Book 3 v4.4, section 10.5: Fail CVM processing always stops verification.
+        const char *on_failure = method && (method_byte & EMV_CVM_TRY_NEXT) ? "Next rule" : "Stop";
+        PrintAndLogEx(INFO, "%*s%*s | " _YELLOW_("%02X %02X") " | %-36s | %s",
+                      indent, "", range_width, range, method_byte, condition,
+                      method_name ? method_name : "Unrecognised method", on_failure);
+        PrintAndLogEx(INFO, "%*sWhen: %s", indent + range_width + 11, "", condition_name);
+    }
+    if (shows_amount) {
+        PrintAndLogEx(INFO, "%*sAmount thresholds (encoded): X=%u, Y=%u", indent, "",
+                      MemBeToUint4byte(cvm->value), MemBeToUint4byte(cvm->value + 4));
+    }
+    return valid;
 }
 
 void emv_print_registered_data(const struct tlv *data, const char *source) {
@@ -790,6 +918,39 @@ static void emv_tag_dump_afl(const struct tlv *tlv, const struct emv_tag *tag, i
     }
 }
 
+static void emv_print_tag_table_header(void) {
+    PrintAndLogEx(INFO, "  Tag    | Bytes | Data object");
+    PrintAndLogEx(INFO, "  -------+-------+------------------------------");
+}
+
+static void emv_print_tag_table_row(const struct tlv *tlv, const char *name) {
+    PrintAndLogEx(INFO, "  " _YELLOW_("%-6X") " | %5zu | %s", tlv->tag, tlv->len, name);
+}
+
+static const char *emv_dol_tag_name(tlv_tag_t list, const struct tlv *entry, emv_context_t context) {
+    // Book C-2 v2.6, Annex A.1.61 and A.1.104.
+    if (context == EMV_CONTEXT_KERNEL_2) {
+        if (list == EMV_PDOL && entry->tag == 0x9f5c)
+            return "DS Requested Operator ID";
+        if (list == EMV_CDOL1 && entry->tag == 0x9f7c)
+            return "Merchant Custom Data";
+    }
+    // Book C-3, Annex A: Terminal Transaction Qualifiers.
+    if (context == EMV_CONTEXT_KERNEL_3 && list == EMV_PDOL && entry->tag == 0x9f66)
+        return "Terminal Transaction Qualifiers (TTQ)";
+
+    return emv_get_tag_name(entry);
+}
+
+void emv_print_dol_table(const struct tlv *dol, emv_context_t context) {
+    emv_print_tag_table_header();
+    const uint8_t *data = dol->value;
+    size_t len = dol->len;
+    struct tlv entry;
+    while (len && dol_read_entry(&data, &len, &entry))
+        emv_print_tag_table_row(&entry, emv_dol_tag_name(dol->tag, &entry, context));
+}
+
 bool emv_tag_dump(const struct tlv *tlv, int level) {
     if (tlv == NULL) {
         PrintAndLogEx(WARNING, "tlv is NULL");
@@ -815,8 +976,10 @@ bool emv_tag_dump(const struct tlv *tlv, int level) {
             break;
         case EMV_TAG_CVM_LIST:
             PrintAndLogEx(NORMAL, "");
-            emv_tag_dump_cvm_list(tlv, tag, level);
-            break;
+            return emv_print_cvm_list(tlv, level);
+        case EMV_TAG_AUC:
+            PrintAndLogEx(NORMAL, "");
+            return emv_print_usage_fields(tlv, level, false);
         case EMV_TAG_AFL:
             PrintAndLogEx(NORMAL, "");
             emv_tag_dump_afl(tlv, tag, level);

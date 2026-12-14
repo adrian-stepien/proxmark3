@@ -45,6 +45,7 @@
 #include "iso4217.h"        // currency lookup
 
 static int CmdHelp(const char *Cmd);
+static int emv_test_reader_details(void);
 
 static const char *emv_format_reply_status(uint16_t sw, char *text, size_t size) {
     if (!sw)
@@ -329,41 +330,73 @@ static void emv_print_track(const struct tlv *field, const char *label, bool ver
         PrintAndLogEx(INFO, "Discretionary data... %.*s", (int)fields.discretionary_len, fields.expiry + 7);
 }
 
+// Formats and locations from EMV Book 3 v4.4, Annex A.
+// https://www.emvco.com/specifications/book-3-application-specification-2/
+enum {
+    EMV_CARDHOLDER_NAME = 0x5f20,
+    EMV_CARDHOLDER_NAME_EXTENDED = 0x9f0b,
+    EMV_APPLICATION_EXPIRY = 0x5f24,
+    EMV_APPLICATION_EFFECTIVE = 0x5f25,
+    EMV_ISSUER_COUNTRY = 0x5f28,
+    EMV_LANGUAGE_PREFERENCE = 0x5f2d,
+    EMV_APPLICATION_VERSION = 0x9f08,
+    EMV_APPLICATION_CURRENCY = 0x9f42,
+    EMV_LOWER_OFFLINE_LIMIT = 0x9f14,
+    EMV_UPPER_OFFLINE_LIMIT = 0x9f23,
+};
+
+static const char *emv_format_cardholder_name(const struct tlv *field) {
+    if (!field)
+        return NULL;
+
+    size_t len = field->len;
+    while (len && (field->value[len - 1] == ' ' || field->value[len - 1] == '\0'))
+        len--;
+
+    for (size_t i = 0; i < len; i++) {
+        uint8_t c = field->value[i];
+        if (c != ' ' && c != '/' && c != '\0')
+            return sprint_ascii(field->value, len);
+    }
+    return NULL;
+}
+
+static void emv_print_cardholder_name(const struct tlvdb *fields, const char *label) {
+    const struct tlv *name = tlvdb_get(fields, EMV_CARDHOLDER_NAME, NULL);
+    const struct tlv *extended_name = tlvdb_get(fields, EMV_CARDHOLDER_NAME_EXTENDED, NULL);
+    const char *cardholder = emv_format_cardholder_name(extended_name);
+    if (!cardholder)
+        cardholder = emv_format_cardholder_name(name);
+    if (cardholder)
+        PrintAndLogEx(INFO, "%s " _YELLOW_("%s"), label, cardholder);
+    else if (name || extended_name)
+        PrintAndLogEx(INFO, "%s Not provided", label);
+}
+
 static void emv_print_card_details(struct tlvdb *root, bool verbose) {
+
     // extract application preferred name
     struct tlvdb *prefname_full = tlvdb_find_full(root, 0x9F12);
     if (prefname_full != NULL) {
         const struct tlv *prefname_tlv = tlvdb_get_tlv(prefname_full);
-        if (prefname_tlv->len) {
-            char name[64] = {0};
-            size_t n = MIN(sizeof(name), prefname_tlv->len);
-            memcpy(name, prefname_tlv->value, n);
-            PrintAndLogEx(INFO, "Application.......... " _YELLOW_("%s"), name);
-        }
+        if (prefname_tlv->len)
+            PrintAndLogEx(INFO, "Application.......... " _YELLOW_("%s"), sprint_ascii(prefname_tlv->value, prefname_tlv->len));
     }
 
     // extract application label
     struct tlvdb *alabel = tlvdb_find_full(root, 0x50);
     if (alabel != NULL) {
         const struct tlv *alabel_tlv = tlvdb_get_tlv(alabel);
-        if (alabel_tlv->len) {
-            char name[64] = {0};
-            size_t n = MIN(sizeof(name), alabel_tlv->len);
-            memcpy(name, alabel_tlv->value, n);
-            PrintAndLogEx(INFO, "Label................ " _YELLOW_("%s"), name);
-        }
+        if (alabel_tlv->len)
+            PrintAndLogEx(INFO, "Label................ " _YELLOW_("%s"), sprint_ascii(alabel_tlv->value, alabel_tlv->len));
     }
 
     // extract language preference
     struct tlvdb *lang_full = tlvdb_find_full(root, 0x5F2D);
     if (lang_full != NULL) {
         const struct tlv *lang_tlv = tlvdb_get_tlv(lang_full);
-        if (lang_tlv->len) {
-            char lang[16] = {0};
-            size_t n = MIN(sizeof(lang), lang_tlv->len);
-            memcpy(lang, lang_tlv->value, n);
-            PrintAndLogEx(INFO, "Language............. " _YELLOW_("%s"), lang);
-        }
+        if (lang_tlv->len)
+            PrintAndLogEx(INFO, "Language............. " _YELLOW_("%s"), sprint_ascii(lang_tlv->value, lang_tlv->len));
     }
 
     // Application Currency Code
@@ -420,13 +453,7 @@ static void emv_print_card_details(struct tlvdb *root, bool verbose) {
     }
 
     // Cardholder Name
-    struct tlvdb *chm_full = tlvdb_find_full(root, 0x5F20);
-    if (chm_full != NULL) {
-        const struct tlv *chm_tlv = tlvdb_get_tlv(chm_full);
-        if (chm_tlv->len) {
-            PrintAndLogEx(INFO, "Cardholder........... " _YELLOW_("%s"), sprint_ascii(chm_tlv->value, chm_tlv->len));
-        }
-    }
+    emv_print_cardholder_name(root, "Cardholder...........");
 
     // Track 1 Data
     emv_print_track(tlvdb_get(root, 0x56, NULL), "Track 1..............", verbose);
@@ -3187,6 +3214,9 @@ static int CmdEMVTest(const char *Cmd) {
     res = emv_test_reader_application_retry();
     if (res != PM3_SUCCESS)
         return res;
+    res = emv_test_reader_details();
+    if (res != PM3_SUCCESS)
+        return res;
     return ExecuteCryptoTests(true, ignoreTimeTest, runSlowTests);
 }
 
@@ -3474,6 +3504,291 @@ out:
     return ret;
 }
 
+// Book 3 v4.4, Annex A: up to four two-letter ISO 639 codes.
+static bool emv_print_language_preference(const struct tlv *field) {
+    if (!field || !field->len)
+        return true;
+    if (field->len > 8 || field->len % 2)
+        return false;
+
+    char languages[sizeof("aa, aa, aa, aa")] = {0};
+    size_t pos = 0;
+    for (size_t i = 0; i < field->len; i++) {
+        uint8_t c = field->value[i];
+        if (c >= 'A' && c <= 'Z')
+            c += 'a' - 'A';
+        if (c < 'a' || c > 'z')
+            return false;
+        if (i && i % 2 == 0) {
+            languages[pos++] = ',';
+            languages[pos++] = ' ';
+        }
+        languages[pos++] = c;
+    }
+    PrintAndLogEx(INFO, "Languages...... %s", languages);
+    return true;
+}
+
+// PM3_ENODATA skips tags that don't appear in the detailed report.
+static int emv_detail_field_status(const struct tlv *field) {
+    if (!field->len)
+        return PM3_ENODATA;
+
+    bool valid;
+    switch (field->tag) {
+        case EMV_ISSUER_COUNTRY:
+        case EMV_APPLICATION_CURRENCY:
+            // n3 is packed decimal with a leading zero.
+            valid = field->len == 2 && field->value[0] <= 9 &&
+                    (field->value[1] >> 4) <= 9 && (field->value[1] & 0x0f) <= 9;
+            break;
+        case EMV_APPLICATION_EFFECTIVE:
+        case EMV_APPLICATION_EXPIRY:
+            valid = EMVDateValid(field);
+            break;
+        case EMV_APPLICATION_VERSION:
+        case 0x9f36: // ATC
+        case 0x9f13: // Last online ATC
+            valid = field->len == 2;
+            break;
+        case EMV_LOWER_OFFLINE_LIMIT:
+        case EMV_UPPER_OFFLINE_LIMIT:
+        case 0x9f17: // PIN Try Counter
+            valid = field->len == 1;
+            break;
+        case EMV_CARDHOLDER_NAME:
+        case EMV_CARDHOLDER_NAME_EXTENDED:
+        case EMV_CDOL1:
+        case EMV_CDOL2:
+        case 0x9f07: // Application Usage Control
+        case 0x8e:   // CVM list
+            return PM3_SUCCESS;
+        default:
+            return PM3_ENODATA;
+    }
+    return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
+// The reader frees each record before reading the next.
+static int emv_collect_detail_fields(struct tlvdb **details, const struct tlvdb *response, const char *source) {
+    for (struct tlvdb *node = tlvdb_elm_get_children(response); node; node = tlvdb_elm_get_next(node)) {
+        const struct tlv *field = tlvdb_get_tlv(node);
+        int status = emv_detail_field_status(field);
+        if (status == PM3_ENODATA)
+            continue;
+        const struct tlv *previous = tlvdb_get(*details, field->tag, NULL);
+        if (status != PM3_SUCCESS || (previous && !tlv_equal(previous, field))) {
+            PrintAndLogEx(FAILED, "%s: %s %s (%X)", source, status == PM3_SUCCESS ? "conflicting" : "invalid",
+                          emv_get_tag_name(field), field->tag);
+            return PM3_EWRONGANSWER;
+        }
+        if (previous)
+            continue;
+
+        struct tlvdb *copy = tlvdb_fixed(field->tag, field->len, field->value);
+        if (!copy)
+            return PM3_EMALLOC;
+        if (*details)
+            tlvdb_add(*details, copy);
+        else
+            *details = copy;
+    }
+    return PM3_SUCCESS;
+}
+
+static int emv_test_reader_details(void) {
+    static const uint8_t gpo[] = {0x77, 9, 0x82, 2, 0, 0x20, 0x9f, 0x36, 2, 0, 7};
+    static const uint8_t record[] = {0x70, 10, 0x5f, 0x28, 2, 0x08, 0x26, 0x9f, 0x13, 2, 0, 5};
+    static const uint8_t conflict[] = {0x70, 5, 0x9f, 0x36, 2, 0, 8};
+    struct tlvdb *details = NULL;
+    struct tlvdb *response = tlvdb_parse_emv(gpo, sizeof(gpo));
+    bool valid = response && emv_collect_detail_fields(&details, response, "GPO") == PM3_SUCCESS;
+    tlvdb_free(response);
+    response = tlvdb_parse_emv(record, sizeof(record));
+    valid = valid && response && emv_collect_detail_fields(&details, response, "Record") == PM3_SUCCESS;
+    tlvdb_free(response);
+
+    response = tlvdb_parse_emv(conflict, sizeof(conflict));
+    uint8_t output = g_printAndLog;
+    g_printAndLog = 0;
+    valid = valid && response && emv_collect_detail_fields(&details, response, "Record") == PM3_EWRONGANSWER;
+    g_printAndLog = output;
+    tlvdb_free(response);
+
+    const struct tlv *counter = tlvdb_get(details, 0x9f36, NULL);
+    const struct tlv *last = tlvdb_get(details, 0x9f13, NULL);
+    const struct tlv *country = tlvdb_get(details, EMV_ISSUER_COUNTRY, NULL);
+    const struct tlv short_atc = {0x9f36, 1, (const uint8_t[]) {7}};
+    const struct tlv invalid_country = {EMV_ISSUER_COUNTRY, 2, (const uint8_t[]) {0x08, 0x2a}};
+    valid = valid && counter && counter->len == 2 && MemBeToUint2byte(counter->value) == 7 &&
+            last && last->len == 2 && MemBeToUint2byte(last->value) == 5 && !tlvdb_get(details, 0x9f17, NULL) &&
+            country && country->len == 2 && MemBeToUint2byte(country->value) == 0x0826 &&
+            emv_detail_field_status(&short_atc) == PM3_EWRONGANSWER &&
+            emv_detail_field_status(&invalid_country) == PM3_EWRONGANSWER;
+    tlvdb_free(details);
+    PrintAndLogEx(valid ? SUCCESS : FAILED, "EMV reader details %s", valid ? "passed" : "failed");
+    return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
+static int emv_print_counters(Iso7816CommandChannel channel, const struct tlvdb *fields) {
+    static const struct {
+        tlv_tag_t tag;
+        const char *name;
+    } counters[] = {
+        {0x9f36, "Application transaction counter"},
+        {0x9f13, "Last online ATC"},
+        {0x9f17, "Offline PIN tries remaining"},
+    };
+    bool get_data = true;
+    for (size_t i = 0; i < ARRAYLEN(counters); i++) {
+        struct tlvdb *response = NULL;
+        const struct tlv *field = tlvdb_get(fields, counters[i].tag, NULL);
+        if (!field) {
+            if (!get_data)
+                continue;
+            uint8_t buf[APDU_RES_LEN];
+            size_t len = 0;
+            uint16_t sw = 0;
+            int res = EMVGetData(channel, true, counters[i].tag, buf, sizeof(buf), &len, &sw, NULL);
+            if (res == PM3_EOPABORTED)
+                return res;
+            if (!sw) {
+                PrintAndLogEx(WARNING, "No reply to GET DATA (%04X)", counters[i].tag);
+                get_data = false;
+                continue;
+            }
+            if (res != PM3_SUCCESS || sw != ISO7816_OK)
+                continue;
+            response = tlvdb_parse_emv(buf, len);
+            field = tlvdb_get_tlv(response);
+        }
+        if (field && field->tag == counters[i].tag && emv_detail_field_status(field) == PM3_SUCCESS) {
+            unsigned value = field->len == 1 ? field->value[0] : MemBeToUint2byte(field->value);
+            PrintAndLogEx(INFO, "%s (%04X): %u", counters[i].name, counters[i].tag, value);
+        } else {
+            PrintAndLogEx(WARNING, "Invalid counter data (%04X)", counters[i].tag);
+        }
+        tlvdb_free(response);
+    }
+    return PM3_SUCCESS;
+}
+
+static int emv_print_application_details(const emv_application_t *app, struct tlvdb *fci_fields,
+                                         const struct tlvdb *fields) {
+    PrintAndLogEx(INFO, "--- " _CYAN_("Application"));
+    const char *label = emv_reader_label(app, fci_fields);
+    if (label[0])
+        PrintAndLogEx(INFO, "Label.......... " _YELLOW_("%s"), label);
+
+    const struct tlvdb *registered = tlvdb_find_path(fci_fields, (tlv_tag_t[]) {0xbf0c, 0x9f0a, 0});
+    emv_print_registered_data(tlvdb_get_tlv(registered), "SELECT");
+
+    emv_print_cardholder_name(fields, "Cardholder.....");
+
+    if (!emv_print_language_preference(tlvdb_get_tlv(tlvdb_find(fci_fields, EMV_LANGUAGE_PREFERENCE)))) {
+        PrintAndLogEx(FAILED, "SELECT: invalid language preference (5F2D)");
+        return PM3_EWRONGANSWER;
+    }
+    const struct tlv *country = tlvdb_get(fields, EMV_ISSUER_COUNTRY, NULL);
+    const struct tlv *currency = tlvdb_get(fields, EMV_APPLICATION_CURRENCY, NULL);
+    const struct tlv *version = tlvdb_get(fields, EMV_APPLICATION_VERSION, NULL);
+    if (country)
+        PrintAndLogEx(INFO, "Issuer country. %03X", MemBeToUint2byte(country->value));
+    if (currency) {
+        char code[5];
+        snprintf(code, sizeof(code), "%03X", MemBeToUint2byte(currency->value));
+        PrintAndLogEx(INFO, "Currency....... %s (%s)", getCurrencyInfo(code), code);
+    }
+    if (version)
+        PrintAndLogEx(INFO, "Version........ 0x%04X", MemBeToUint2byte(version->value));
+
+    static const struct {
+        tlv_tag_t tag;
+        const char *label;
+    } dates[] = {
+        {EMV_APPLICATION_EFFECTIVE, "Effective......"},
+        {EMV_APPLICATION_EXPIRY,     "Expires........"},
+    };
+    for (size_t i = 0; i < ARRAYLEN(dates); i++) {
+        const struct tlv *date = tlvdb_get(fields, dates[i].tag, NULL);
+        if (!date)
+            continue;
+        PrintAndLogEx(INFO, "%s %02X-%02X-%02X (YY-MM-DD)", dates[i].label,
+                      date->value[0], date->value[1], date->value[2]);
+    }
+    return PM3_SUCCESS;
+}
+
+static int emv_print_verification_details(const struct tlvdb *fields, Iso7816CommandChannel channel, emv_context_t context) {
+    const struct tlv *cvm = tlvdb_get(fields, 0x8e, NULL);
+    const struct tlv *usage = tlvdb_get(fields, 0x9f07, NULL);
+    if (cvm || channel == CC_CONTACTLESS) {
+        PrintAndLogEx(INFO, "--- " _CYAN_("Cardholder verification"));
+        if (cvm && !emv_print_cvm_list(cvm, 0))
+            return PM3_EWRONGANSWER;
+        if (!cvm)
+            PrintAndLogEx(INFO, "No CVM list (8E) returned");
+    }
+    if (usage && !emv_print_application_usage(usage, context))
+        return PM3_EWRONGANSWER;
+
+    // Book 3 v4.4, section 10.6.3: offline authorisation thresholds.
+    const struct tlv *lower = tlvdb_get(fields, EMV_LOWER_OFFLINE_LIMIT, NULL);
+    const struct tlv *upper = tlvdb_get(fields, EMV_UPPER_OFFLINE_LIMIT, NULL);
+    if (lower || upper) {
+        PrintAndLogEx(INFO, "--- " _CYAN_("Consecutive offline authorisation limits"));
+        if (lower)
+            PrintAndLogEx(INFO, "Lower (9F14)... %u transactions", lower->value[0]);
+        if (upper)
+            PrintAndLogEx(INFO, "Upper (9F23)... %u transactions", upper->value[0]);
+    }
+    return PM3_SUCCESS;
+}
+
+static int emv_print_requested_fields(const struct tlv *pdol, const struct tlvdb *fields, emv_context_t context) {
+    const struct {
+        const char *name;
+        const struct tlv *dol;
+    } lists[] = {
+        {"PDOL", pdol},
+        {"CDOL1", tlvdb_get(fields, EMV_CDOL1, NULL)},
+        {"CDOL2", tlvdb_get(fields, EMV_CDOL2, NULL)},
+    };
+    if (!pdol)
+        PrintAndLogEx(INFO, "PDOL (9F38): absent from SELECT");
+    for (size_t i = 0; i < ARRAYLEN(lists); i++) {
+        const struct tlv *dol = lists[i].dol;
+        if (!dol)
+            continue;
+        size_t length;
+        if (!dol_get_length(dol, &length)) {
+            PrintAndLogEx(FAILED, "%s (%X): invalid data object list", lists[i].name, dol->tag);
+            return PM3_EWRONGANSWER;
+        }
+        PrintAndLogEx(INFO, "--- " _CYAN_("%s (%X)") "  %zu byte%s requested", lists[i].name, dol->tag,
+                      length, length == 1 ? "" : "s");
+        emv_print_dol_table(dol, context);
+    }
+    return PM3_SUCCESS;
+}
+
+static void emv_print_record_ranges(const struct tlv *afl) {
+    if (!afl || !afl->len) {
+        PrintAndLogEx(INFO, "AFL (94): no application records advertised");
+        return;
+    }
+
+    PrintAndLogEx(INFO, "--- " _CYAN_("Application records (AFL 94)"));
+    PrintAndLogEx(INFO, "  SFI | First | Last | ODA records");
+    PrintAndLogEx(INFO, "  ----+-------+------+------------");
+    size_t offset = 0;
+    emv_afl_entry_t entry;
+    while (EMVAflNext(afl, &offset, &entry)) {
+        PrintAndLogEx(INFO, "  " _YELLOW_("%3u") " | %5u | %4u | %11u",
+                      entry.sfi, entry.first_record, entry.last_record, entry.oda_records);
+    }
+}
+
 static int emv_reader_gpo(Iso7816CommandChannel channel, const struct tlv *pdol, emv_gpo_profiles_t profiles,
                           uint8_t *buf, size_t capacity, size_t *len, uint16_t *sw,
                           struct tlvdb **gpo) {
@@ -3505,6 +3820,7 @@ typedef struct {
     bool use_t1;
     bool select_only;
     bool summary;
+    bool details;
     uint8_t aid[EMV_AID_MAX_LEN];
     int aid_len;
 } emv_reader_options_t;
@@ -3637,7 +3953,7 @@ static int emv_reader_select_aid(const emv_reader_options_t *options, emv_applic
     app->aid_len = options->aid_len;
     memcpy(app->aid, options->aid, app->aid_len);
     bool activate = true;
-    if (options->channel == CC_CONTACTLESS && !options->select_only) {
+    if (options->channel == CC_CONTACTLESS && (!options->select_only || options->details)) {
         for (int attempt = 0; ; attempt++) {
             emv_application_t *apps = NULL;
             int res = EMVReadDirectoryCandidates(true, 2, &apps);
@@ -3688,8 +4004,13 @@ static int emv_read_log_records(Iso7816CommandChannel channel, uint8_t sfi, uint
     return PM3_SUCCESS;
 }
 
-static int emv_read_application_records(const emv_reader_options_t *options,
-                                        const struct tlv *afl, size_t *records_read) {
+typedef struct {
+    size_t count;
+    struct tlvdb *details;
+} emv_record_data_t;
+
+static int emv_read_application_records(const emv_reader_options_t *options, const struct tlv *afl,
+                                        emv_record_data_t *data) {
     uint8_t buf[APDU_RES_LEN];
     size_t offset = 0;
     emv_afl_entry_t entry;
@@ -3711,39 +4032,81 @@ static int emv_read_application_records(const emv_reader_options_t *options,
                 PrintAndLogEx(FAILED, "Invalid application record (SFI %u, record %u)", entry.sfi, record);
                 return res;
             }
-            (*records_read)++;
+            data->count++;
 
-            if (!options->summary) {
+            if (options->details) {
+                char source[24];
+                snprintf(source, sizeof(source), "SFI %u record %u", entry.sfi, record);
+                if (decoded)
+                    res = emv_collect_detail_fields(&data->details, decoded, source);
+            } else if (!options->summary) {
                 if (decoded)
                     emv_print_card_details(decoded, options->verbose);
                 else
                     emv_parse_card_details(buf, len, options->verbose);
             }
             tlvdb_free(decoded);
+            if (res != PM3_SUCCESS)
+                return res;
         }
     }
     return PM3_SUCCESS;
 }
 
-static int emv_read_application_data(const emv_reader_options_t *options, struct tlvdb *gpo) {
-    const struct tlv *afl = EMVGPOField(gpo, 0x94);
-    size_t records_read = 0;
-    int res = emv_read_application_records(options, afl, &records_read);
+static int emv_print_reader_details(Iso7816CommandChannel channel, emv_context_t context, const emv_application_t *app,
+                                    struct tlvdb *fci_fields, const struct tlvdb *gpo, const struct tlvdb *fields) {
+    int res = emv_print_application_details(app, fci_fields, fields);
+    if (res != PM3_SUCCESS)
+        return res;
+
+    if (gpo) {
+        res = emv_print_counters(channel, fields);
+        if (res != PM3_SUCCESS)
+            return res;
+        res = emv_print_verification_details(fields, channel, context);
+        if (res != PM3_SUCCESS)
+            return res;
+        if (context == EMV_CONTEXT_KERNEL_3) {
+            bool visa = GetCardPSVendor(app->aid, app->aid_len) == CV_VISA;
+            if (!emv_print_kernel3_ctq(gpo, visa))
+                return PM3_EWRONGANSWER;
+        }
+        emv_print_aip(EMVGPOField(gpo, 0x82), context);
+        emv_print_record_ranges(EMVGPOField(gpo, 0x94));
+    }
+    const struct tlv *pdol = tlvdb_get_tlv(tlvdb_find(fci_fields, EMV_PDOL));
+    return emv_print_requested_fields(pdol, fields, context);
+}
+
+static int emv_read_application_data(const emv_reader_options_t *options, emv_context_t context,
+                                     const emv_application_t *app, struct tlvdb *fci_fields, struct tlvdb *gpo) {
+    emv_record_data_t data = {0};
+    int res = PM3_SUCCESS;
+    if (options->details)
+        res = emv_collect_detail_fields(&data.details, gpo, "GPO");
+    if (res == PM3_SUCCESS)
+        res = emv_read_application_records(options, EMVGPOField(gpo, 0x94), &data);
+    if (res == PM3_SUCCESS && options->details)
+        res = emv_print_reader_details(options->channel, context, app, fci_fields, gpo, data.details);
+
     if (res == PM3_SUCCESS) {
-        if (!afl || !afl->len) {
-            PrintAndLogEx(SUCCESS, "Application data received in GPO");
-            PrintAndLogEx(INFO, "No separate records advertised");
+        if (data.count) {
+            PrintAndLogEx(SUCCESS, "Application records read: %zu", data.count);
         } else {
-            PrintAndLogEx(SUCCESS, "Application records read: %zu", records_read);
+            PrintAndLogEx(SUCCESS, "Application data received in GPO");
+            if (!options->details)
+                PrintAndLogEx(INFO, "No separate records advertised");
         }
     }
+    tlvdb_free(data.details);
     return res;
 }
 
 static int emv_run_reader(const emv_reader_options_t *options) {
     Iso7816CommandChannel channel = options->channel;
-    if (options->summary && options->verbose) {
-        PrintAndLogEx(FAILED, "--verbose cannot be combined with --summary");
+    bool report = options->summary || options->details;
+    if (report && options->verbose) {
+        PrintAndLogEx(FAILED, "--verbose cannot be combined with %s", options->summary ? "--summary" : "--details");
         return PM3_EINVARG;
     }
 
@@ -3826,19 +4189,27 @@ static int emv_run_reader(const emv_reader_options_t *options) {
         }
 
         struct tlvdb *fci_fields = EMVApplicationFCIFields(fci);
-        if (options->select_only || options->summary) {
-            const char *label = options->summary ? emv_reader_label(&app, fci_fields) : "";
+        if (options->select_only || report) {
+            const char *label = options->summary && !options->details ? emv_reader_label(&app, fci_fields) : "";
             PrintAndLogEx(SUCCESS, "Selected application: " _YELLOW_("%s") "%s%s",
                           sprint_hex_inrow(app.aid, app.aid_len), label[0] ? " - " : "", label);
         }
+        const struct tlv *pdol = tlvdb_get_tlv(tlvdb_find(fci_fields, EMV_PDOL));
+        emv_context_t context = EMVApplicationContext(channel, &app);
+        if (context == EMV_CONTEXT_UNKNOWN && (!options->select_only || options->details)) {
+            char kernel[64];
+            PrintAndLogEx(INFO, "%s", emv_generic_kernel(&app, kernel, sizeof(kernel)));
+        }
         if (options->select_only) {
+            if (options->details)
+                res = emv_print_reader_details(channel, context, &app, fci_fields, NULL, NULL);
             tlvdb_free(fci);
             DropFieldEx(channel);
             continue;
         }
 
         // decode application parts
-        if (!options->summary)
+        if (!report)
             emv_print_card_details(fci, options->verbose);
 
         // transaction log information
@@ -3855,7 +4226,12 @@ static int emv_run_reader(const emv_reader_options_t *options) {
                 PrintAndLogEx(DEBUG, "Logs EMV...  SFI %u Records # %u", log_file_id, log_file_records);
             }
 
-            static const uint16_t extra_data[] = {0x9f36, 0x9f13, 0x9f17, 0x9f4d, 0x9f4f};
+            res = emv_print_counters(channel, NULL);
+            if (res == PM3_EOPABORTED) {
+                tlvdb_free(fci);
+                break;
+            }
+            static const uint16_t extra_data[] = {0x9f4d, 0x9f4f};
             for (size_t i = 0; i < ARRAYLEN(extra_data); i++) {
                 int result = EMVGetData(channel, true, extra_data[i], buf, sizeof(buf), &len, &sw, NULL);
                 // Log template tag
@@ -3865,12 +4241,6 @@ static int emv_run_reader(const emv_reader_options_t *options) {
             }
         }
 
-        const struct tlv *pdol = tlvdb_get_tlv(tlvdb_find(fci_fields, EMV_PDOL));
-        emv_context_t context = EMVApplicationContext(channel, &app);
-        if (context == EMV_CONTEXT_UNKNOWN) {
-            char kernel[64];
-            PrintAndLogEx(INFO, "%s", emv_generic_kernel(&app, kernel, sizeof(kernel)));
-        }
         emv_gpo_profiles_t profiles = emv_reader_gpo_profiles(&app, context, options->aid_len != 0, pdol);
         struct tlvdb *gpo = NULL;
         res = emv_reader_gpo(channel, pdol, profiles, buf, sizeof(buf), &len, &sw, &gpo);
@@ -3894,12 +4264,12 @@ static int emv_run_reader(const emv_reader_options_t *options) {
                 DropFieldEx(channel);
             continue;
         }
-        if (options->summary)
+        if (report)
             PrintAndLogEx(INFO, "Processing options: template %02X", tlvdb_get_tlv(gpo)->tag);
         else
             emv_print_card_details(gpo, options->verbose);
 
-        res = emv_read_application_data(options, gpo);
+        res = emv_read_application_data(options, context, &app, fci_fields, gpo);
 
         // only check for logs file if we found 0x9F4D
         const struct tlv *format = tlvdb_get_tlv(log_format);
@@ -3927,9 +4297,10 @@ static int CmdEMVReader(const char *Cmd) {
     CLIParserInit(&ctx, "emv reader",
                   "Read an EMV application. The default interface is contactless.\n"
                   "--summary reads the same application records as a normal read.\n"
-                  "-v is incompatible with --summary.",
+                  "-v is incompatible with --summary and --details.",
                   "emv reader --summary                          -> show the app and record count\n"
                   "emv reader -a                                 -> trace APDUs without reading the transaction log\n"
+                  "emv reader --details                          -> show the application report\n"
                   "emv reader --aid A0000000041010 --select-only -> select an app and stop\n"
                   "emv reader -w --t1                            -> read an inserted T=1 card\n"
                   "emv reader -@                                 -> poll until Enter is pressed");
@@ -3943,6 +4314,7 @@ static int CmdEMVReader(const char *Cmd) {
         arg_lit0(NULL, "t1", "Use protocol T=1 on the contact interface"),
         arg_lit0(NULL, "select-only", "Stop after application SELECT, before GPO"),
         arg_lit0(NULL, "summary", "Show the AID, label, GPO template and record count"),
+        arg_lit0(NULL, "details", "Show application settings, counters, verification rules and requested fields"),
         arg_str0(NULL, "aid", "<hex>", "Select the full application identifier directly"),
         arg_param_end
     };
@@ -3957,8 +4329,9 @@ static int CmdEMVReader(const char *Cmd) {
         .use_t1 = arg_get_lit(ctx, 6),
         .select_only = arg_get_lit(ctx, 7),
         .summary = arg_get_lit(ctx, 8),
+        .details = arg_get_lit(ctx, 9),
     };
-    bool valid_aid = emv_reader_parse_aid(arg_get_str(ctx, 9), &options);
+    bool valid_aid = emv_reader_parse_aid(arg_get_str(ctx, 10), &options);
     CLIParserFree(ctx);
     return valid_aid ? emv_run_reader(&options) : PM3_EINVARG;
 }

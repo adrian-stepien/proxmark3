@@ -128,6 +128,7 @@ int EMVReadRecord(Iso7816CommandChannel channel, bool LeaveFieldON, uint8_t SFI,
 
 int EMVDecodeApplicationRecord(uint8_t sfi, const uint8_t *data, size_t len, struct tlvdb **record);
 
+bool EMVDateValid(const struct tlv *date);
 struct tlvdb *EMVApplicationFCIFields(struct tlvdb *fci);
 
 // Emv override get data
