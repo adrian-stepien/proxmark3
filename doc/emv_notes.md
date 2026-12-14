@@ -135,9 +135,11 @@ For Visa Kernel 3, `emv reader` tries qVSDC first. If GPO returns `6985` during 
 
 `emv reader --tags` lists tag names and lengths for SELECT, GPO and each record without printing the field values. For GPO template `80` it also lists the decoded AIP and AFL.
 
+`emv reader --log-format` requests the log format (`9F4F`) if SELECT advertises a log (`9F4D`). It stops before GPO without reading any transactions. Add `--details` to include the SELECT fields. `--log-format` cannot be combined with `--select-only`.
+
 `emv reader -a` prints raw APDUs without the extra reads that `-v` makes. APDU traces can include personal card data even with `--summary`.
 
-`-v` cannot be combined with `--summary`, `--details` or `--tags`.
+`-v` cannot be combined with `--summary`, `--details`, `--tags` or `--log-format`.
 
 `emv reader` strips the trailing `F` from odd-length PANs. Use `-v` to see the individual Track 1 and Track 2 fields.
 

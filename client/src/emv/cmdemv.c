@@ -2780,6 +2780,50 @@ static int emv_test_dol(void) {
     return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
 }
 
+static int emv_decode_log_format(int result, uint16_t sw, const uint8_t *data, size_t len,
+                                 struct tlvdb **response, size_t *length) {
+    *response = NULL;
+    *length = 0;
+    result = EMVResponseStatus(result, sw);
+    if (result == PM3_EAPDU_FAIL && !sw)
+        return PM3_ECARDEXCHANGE;
+    if (result != PM3_SUCCESS)
+        return result;
+
+    struct tlvdb *db = tlvdb_parse_emv(data, len);
+    const struct tlv *format = tlvdb_get_tlv(db);
+    if (!format || format->tag != 0x9f4f || !dol_get_length(format, length) || !*length) {
+        tlvdb_free(db);
+        return PM3_EWRONGANSWER;
+    }
+    *response = db;
+    return PM3_SUCCESS;
+}
+
+static int emv_test_log_format(void) {
+    static const uint8_t reply[] = {0x9f, 0x4f, 5, 0x9a, 3, 0x5f, 0x2a, 2};
+    static const uint8_t truncated[] = {0x9f, 0x4f, 4, 0x9a, 3, 0x5f, 0x2a};
+    struct tlvdb *format;
+    size_t length;
+    int res = emv_decode_log_format(PM3_SUCCESS, ISO7816_OK, reply, sizeof(reply), &format, &length);
+    bool valid = res == PM3_SUCCESS && length == 5;
+    tlvdb_free(format);
+
+    res = emv_decode_log_format(PM3_SUCCESS, ISO7816_OK, truncated, sizeof(truncated), &format, &length);
+    valid &= res == PM3_EWRONGANSWER && !format;
+    tlvdb_free(format);
+
+    // The ISO7816 layer returns 5 on a rejected GET DATA when APDU logging is enabled.
+    valid &= emv_decode_log_format(PM3_SUCCESS, 0, reply, sizeof(reply), &format, &length) == PM3_EWRONGANSWER;
+    valid &= emv_decode_log_format(ISO7816_ERR_STATUS, 0, reply, sizeof(reply), &format, &length) == PM3_EWRONGANSWER;
+    valid &= emv_decode_log_format(PM3_SUCCESS, 0x6a88, NULL, 0, &format, &length) == PM3_EAPDU_FAIL;
+    valid &= emv_decode_log_format(ISO7816_ERR_STATUS, 0x6a88, NULL, 0, &format, &length) == PM3_EAPDU_FAIL;
+    valid &= emv_decode_log_format(PM3_EAPDU_FAIL, 0, NULL, 0, &format, &length) == PM3_ECARDEXCHANGE;
+    valid &= emv_decode_log_format(PM3_EOPABORTED, 0, NULL, 0, &format, &length) == PM3_EOPABORTED;
+    PrintAndLogEx(valid ? SUCCESS : FAILED, "EMV log format status and length %s", valid ? "passed" : "failed");
+    return valid ? PM3_SUCCESS : PM3_EWRONGANSWER;
+}
+
 static int emv_test_log_record(void) {
     uint8_t reply[] = {0x9f, 0x4f, 5, 0x9a, 3, 0x9f, 0x02, 6};
     static const uint8_t data[] = {0x26, 0x01, 0x02, 0, 0, 0, 0, 5, 0};
@@ -3188,6 +3232,9 @@ static int CmdEMVTest(const char *Cmd) {
     if (res != PM3_SUCCESS)
         return res;
     res = emv_test_dol();
+    if (res != PM3_SUCCESS)
+        return res;
+    res = emv_test_log_format();
     if (res != PM3_SUCCESS)
         return res;
     res = emv_test_log_record();
@@ -3822,6 +3869,7 @@ typedef struct {
     bool summary;
     bool details;
     bool tags;
+    bool log_format;
     uint8_t aid[EMV_AID_MAX_LEN];
     int aid_len;
 } emv_reader_options_t;
@@ -3976,6 +4024,50 @@ static bool IfPm3EmvReader(void) {
     return IfPm3Iso14443() || IfPm3Smartcard();
 }
 
+// Book 3 v4.4, Annex D: the log descriptor is separate from the AFL.
+static int emv_read_log_format(Iso7816CommandChannel channel, const struct tlv *entry, bool display,
+                               struct tlvdb **format) {
+    *format = NULL;
+    if (display)
+        PrintAndLogEx(INFO, "--- " _CYAN_("Transaction log format"));
+    if (!entry || !entry->len) {
+        if (display)
+            PrintAndLogEx(INFO, "No transaction log advertised in SELECT");
+        return PM3_SUCCESS;
+    }
+    if (entry->len != 2 || entry->value[0] < 11 || entry->value[0] > 30) {
+        PrintAndLogEx(display ? FAILED : WARNING, "Invalid Log Entry (9F4D)");
+        return PM3_EWRONGANSWER;
+    }
+    if (display) {
+        PrintAndLogEx(INFO, "SFI......... " _YELLOW_("%u"), entry->value[0]);
+        PrintAndLogEx(INFO, "Capacity.... %u %s", entry->value[1], entry->value[1] == 1 ? "entry" : "entries");
+    } else if (!entry->value[1]) {
+        return PM3_SUCCESS;
+    }
+
+    uint8_t buf[APDU_RES_LEN];
+    size_t len = 0;
+    uint16_t sw = 0;
+    int res = EMVGetData(channel, true, 0x9f4f, buf, sizeof(buf), &len, &sw, NULL);
+    size_t length;
+    res = emv_decode_log_format(res, sw, buf, len, format, &length);
+    if (res == PM3_EOPABORTED)
+        return res;
+    if (res != PM3_SUCCESS) {
+        char status[sizeof("status FFFF")];
+        if (res == PM3_EWRONGANSWER)
+            PrintAndLogEx(display ? FAILED : WARNING, "Invalid Log Format (9F4F)");
+        else
+            PrintAndLogEx(display ? FAILED : WARNING, "Log Format (9F4F) failed (error %d, %s)", res,
+                          emv_format_reply_status(sw, status, sizeof(status)));
+    } else if (display) {
+        PrintAndLogEx(INFO, "Entry size.. %zu byte%s", length, length == 1 ? "" : "s");
+        emv_print_dol_table(tlvdb_get_tlv(*format), EMV_CONTEXT_UNKNOWN);
+    }
+    return res;
+}
+
 static int emv_read_log_records(Iso7816CommandChannel channel, uint8_t sfi, uint8_t count, const struct tlv *format) {
     uint8_t buf[APDU_RES_LEN];
     for (unsigned int number = 1; number <= count; number++) {
@@ -4111,7 +4203,13 @@ static int emv_read_application_data(const emv_reader_options_t *options, emv_co
 
 static int emv_run_reader(const emv_reader_options_t *options) {
     Iso7816CommandChannel channel = options->channel;
-    bool need_context = !options->select_only || options->details || options->tags;
+    bool skip_gpo = options->select_only || options->log_format;
+    bool need_context = !skip_gpo || options->details || options->tags;
+    if (options->select_only && options->log_format) {
+        PrintAndLogEx(FAILED, "--log-format cannot be combined with --select-only");
+        return PM3_EINVARG;
+    }
+
     const char *report = NULL;
     if (options->summary)
         report = "--summary";
@@ -4119,6 +4217,8 @@ static int emv_run_reader(const emv_reader_options_t *options) {
         report = "--details";
     else if (options->tags)
         report = "--tags";
+    else if (options->log_format)
+        report = "--log-format";
     if (report && options->verbose) {
         PrintAndLogEx(FAILED, "--verbose cannot be combined with %s", report);
         return PM3_EINVARG;
@@ -4216,45 +4316,34 @@ static int emv_run_reader(const emv_reader_options_t *options) {
             char kernel[64];
             PrintAndLogEx(INFO, "%s", emv_generic_kernel(&app, kernel, sizeof(kernel)));
         }
-        if (options->select_only) {
-            if (options->details)
-                res = emv_print_reader_details(channel, context, &app, fci_fields, NULL, NULL);
-            tlvdb_free(fci);
-            DropFieldEx(channel);
-            continue;
-        }
-
         // decode application parts
-        if (!report)
+        if (!skip_gpo && !report)
             emv_print_card_details(fci, options->verbose);
+        if (skip_gpo && options->details)
+            res = emv_print_reader_details(channel, context, &app, fci_fields, NULL, NULL);
 
         // transaction log information
-        uint8_t log_file_id = 0;
-        uint8_t log_file_records = 0;
+        const struct tlv *log_entry = NULL;
         struct tlvdb *log_format = NULL;
+        bool verbose_read = options->verbose && !skip_gpo;
+        if (verbose_read)
+            res = emv_print_counters(channel, NULL);
 
         // try getting the LOG TEMPLATE.
-        if (options->verbose) {
-            const struct tlv *entry = tlvdb_get(fci, 0x9f4d, NULL);
-            if (entry && entry->len == 2) {
-                log_file_id = entry->value[0];
-                log_file_records = entry->value[1];
-                PrintAndLogEx(DEBUG, "Logs EMV...  SFI %u Records # %u", log_file_id, log_file_records);
-            }
-
-            res = emv_print_counters(channel, NULL);
-            if (res == PM3_EOPABORTED) {
-                tlvdb_free(fci);
+        if (res == PM3_SUCCESS && (options->log_format || verbose_read)) {
+            log_entry = tlvdb_get_tlv(tlvdb_find_path(fci_fields, (tlv_tag_t[]) {0xbf0c, 0x9f4d, 0}));
+            int log_res = emv_read_log_format(channel, log_entry, options->log_format, &log_format);
+            // A verbose read can continue without a transaction log.
+            if (options->log_format || log_res == PM3_EOPABORTED)
+                res = log_res;
+        }
+        if (skip_gpo || res != PM3_SUCCESS) {
+            tlvdb_free(log_format);
+            tlvdb_free(fci);
+            DropFieldEx(channel);
+            if (res == PM3_EOPABORTED)
                 break;
-            }
-            static const uint16_t extra_data[] = {0x9f4d, 0x9f4f};
-            for (size_t i = 0; i < ARRAYLEN(extra_data); i++) {
-                int result = EMVGetData(channel, true, extra_data[i], buf, sizeof(buf), &len, &sw, NULL);
-                // Log template tag
-                if (extra_data[i] == 0x9f4f && result == PM3_SUCCESS && sw == ISO7816_OK && log_file_records) {
-                    log_format = tlvdb_parse_emv(buf, len);
-                }
-            }
+            continue;
         }
 
         emv_gpo_profiles_t profiles = emv_reader_gpo_profiles(&app, context, options->aid_len != 0, pdol);
@@ -4290,9 +4379,8 @@ static int emv_run_reader(const emv_reader_options_t *options) {
         res = emv_read_application_data(options, context, &app, fci_fields, gpo);
 
         // only check for logs file if we found 0x9F4D
-        const struct tlv *format = tlvdb_get_tlv(log_format);
-        if (res == PM3_SUCCESS && format && format->tag == 0x9f4f)
-            res = emv_read_log_records(channel, log_file_id, log_file_records, format);
+        if (res == PM3_SUCCESS && log_entry && log_format)
+            res = emv_read_log_records(channel, log_entry->value[0], log_entry->value[1], tlvdb_get_tlv(log_format));
 
         // free tlv object
         tlvdb_free(log_format);
@@ -4315,11 +4403,12 @@ static int CmdEMVReader(const char *Cmd) {
     CLIParserInit(&ctx, "emv reader",
                   "Read an EMV application. The default interface is contactless.\n"
                   "--summary reads the same application records as a normal read.\n"
-                  "-v is incompatible with --summary, --details and --tags.",
+                  "-v is incompatible with --summary, --details, --tags and --log-format.",
                   "emv reader --summary                          -> show the app and record count\n"
                   "emv reader -a                                 -> trace APDUs without reading the transaction log\n"
                   "emv reader --details                          -> show the application report\n"
                   "emv reader --tags                             -> list tag names and lengths\n"
+                  "emv reader --log-format                       -> read the log layout before GPO\n"
                   "emv reader --aid A0000000041010 --select-only -> select an app and stop\n"
                   "emv reader -w --t1                            -> read an inserted T=1 card\n"
                   "emv reader -@                                 -> poll until Enter is pressed");
@@ -4335,6 +4424,7 @@ static int CmdEMVReader(const char *Cmd) {
         arg_lit0(NULL, "summary", "Show the AID, label, GPO template and record count"),
         arg_lit0(NULL, "details", "Show application settings, counters, verification rules and requested fields"),
         arg_lit0(NULL, "tags", "Show tag names and lengths by response"),
+        arg_lit0(NULL, "log-format", "Read the transaction log layout after SELECT and stop before GPO"),
         arg_str0(NULL, "aid", "<hex>", "Select the full application identifier directly"),
         arg_param_end
     };
@@ -4351,8 +4441,9 @@ static int CmdEMVReader(const char *Cmd) {
         .summary = arg_get_lit(ctx, 8),
         .details = arg_get_lit(ctx, 9),
         .tags = arg_get_lit(ctx, 10),
+        .log_format = arg_get_lit(ctx, 11),
     };
-    bool valid_aid = emv_reader_parse_aid(arg_get_str(ctx, 11), &options);
+    bool valid_aid = emv_reader_parse_aid(arg_get_str(ctx, 12), &options);
     CLIParserFree(ctx);
     return valid_aid ? emv_run_reader(&options) : PM3_EINVARG;
 }
