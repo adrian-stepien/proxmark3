@@ -326,7 +326,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 - Updated `doc/md/PM5_Start_Here/Getting_Started_With_PM5.md` (@innocentbystanderproxmark)
 - Added `lf hitag pro` - HITAG PRO reader: uid, info, AES key test, page and block read / write, dump; the RF timing is not yet checked against a real tag, `lf hitag pro config` changes it (@iceman1001)
 - Fixed PM3 Ultimate FPGA images - the HF, ISO15693 and FeliCa images held the LF design and every mode loaded the first embedded image, needs rebuilt firmware (@antiklesys)
-- Added summaries to `emv pse` and `emv reader`. The reader can also show application details and counters (@adrian-stepien)
+- Added summaries to `emv pse` and `emv reader`. The reader can also show application details, counters and tag lists (@adrian-stepien)
 - Fixed `emv scan` - a response with EMV padding between TLV elements is saved like an unpadded one instead of being rejected (@adrian-stepien)
 - Fixed `emv search` - retry the same AID once after a short SELECT reply (error 200) (@adrian-stepien)
 - Fixed `emv reader` - try qVSDC first for Visa Kernel 3 and retry the directory lookup once after a short SELECT reply (@adrian-stepien)

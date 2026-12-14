@@ -65,6 +65,7 @@ bool emv_print_kernel3_ctq(const struct tlvdb *gpo, bool visa);
 bool emv_print_application_usage(const struct tlv *usage, emv_context_t context);
 bool emv_print_cvm_list(const struct tlv *cvm, int level);
 void emv_print_dol_table(const struct tlv *dol, emv_context_t context);
+void emv_print_tag_map(const char *source, const struct tlvdb *response, emv_context_t context);
 bool emv_tag_dump(const struct tlv *tlv, int level);
 const char *emv_get_tag_name(const struct tlv *tlv);
 

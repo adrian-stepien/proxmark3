@@ -322,17 +322,14 @@ static const struct emv_tag emv_tags[] = {
     { 0x9f4f,   "Log Format",                                                  EMV_TAG_DOL,      NULL },
 
     { 0x9f50,   "Offline Accumulator Balance",                                 EMV_TAG_GENERIC,  NULL },
-    { 0x9f51,   "Application Currency Code",                                   EMV_TAG_GENERIC,  NULL },
-    { 0x9f51,   "DRDOL",                                                       EMV_TAG_GENERIC,  NULL },
+    { 0x9f51,   "Application Currency Code / DRDOL",                           EMV_TAG_GENERIC,  NULL },
 
-    { 0x9f52,   "Application Default Action (ADA)",                            EMV_TAG_GENERIC,  NULL },
-    { 0x9f52,   "Terminal Compatibility Indicator",                            EMV_TAG_GENERIC,  NULL },
+    { 0x9f52,   "Application Default Action (ADA) / Terminal Compatibility Indicator", EMV_TAG_GENERIC,  NULL },
 
     { 0x9f53,   "Transaction Category Code",                                   EMV_TAG_GENERIC,  NULL },
     { 0x9f54,   "DS ODS Card",                                                 EMV_TAG_GENERIC,  NULL },
 
-    { 0x9f55,   "Mobile Support Indicator",                                    EMV_TAG_GENERIC,  NULL },
-    { 0x9f55,   "Issuer Authentication Flags",                                 EMV_TAG_GENERIC,  NULL },
+    { 0x9f55,   "Mobile Support Indicator / Issuer Authentication Flags",      EMV_TAG_GENERIC,  NULL },
 
     { 0x9f56,   "Issuer Authentication Indicator",                             EMV_TAG_GENERIC,  NULL },
     { 0x9f57,   "Issuer Country Code",                                         EMV_TAG_GENERIC,  NULL },
@@ -949,6 +946,70 @@ void emv_print_dol_table(const struct tlv *dol, emv_context_t context) {
     struct tlv entry;
     while (len && dol_read_entry(&data, &len, &entry))
         emv_print_tag_table_row(&entry, emv_dol_tag_name(dol->tag, &entry, context));
+}
+
+static const char *emv_tag_map_name(const struct tlv *tlv, emv_context_t context) {
+    // Book C-2 v2.6 and Book C-3 v2.11, Annex A.
+    static const struct {
+        tlv_tag_t tag;
+        const char *kernel2;
+        const char *kernel3;
+        const char *generic;
+    } names[] = {
+        { 0x9f51, "DRDOL", NULL, NULL },
+        { 0x9f5b, "DSDOL", "Issuer Script Results", "Issuer Script Results / DSDOL" },
+        { 0x9f5c, "DS Requested Operator ID", NULL, NULL },
+        {
+            0x9f5d, "Application Capabilities Information", "Available Offline Spending Amount (AOSA)",
+            "Application Capabilities Information / Available Offline Spending Amount (AOSA)"
+        },
+        { 0x9f66, "PUNATC (Track2)", "Terminal Transaction Qualifiers (TTQ)", NULL },
+        { 0x9f67, "NATC (Track2)", NULL, NULL },
+        {
+            0x9f69, "Unpredictable Number Data Object List (UDOL)", "Card Authentication Related Data",
+            "Card Authentication Related Data / UDOL"
+        },
+        {
+            // Mastercard PayPass M/Chip 4, Table 2.16.
+            0x9f6c, "Mag-stripe Application Version Number (Card)", "Card Transaction Qualifiers (CTQ)",
+            "Card Transaction Qualifiers / Mag-stripe Application Version Number (Card)"
+        },
+        { 0x9f6e, "Third Party Data", "Form Factor Indicator", "Form Factor Indicator / Third Party Data" },
+        { 0x9f7c, "Merchant Custom Data", "Customer Exclusive Data (CED)", NULL },
+        { 0x9f7e, "Mobile Support Indicator", NULL, "Application Life Cycle Data / Mobile Support Indicator" },
+    };
+
+    for (size_t i = 0; i < ARRAYLEN(names); i++) {
+        if (tlv->tag != names[i].tag)
+            continue;
+        if (context == EMV_CONTEXT_KERNEL_2 && names[i].kernel2)
+            return names[i].kernel2;
+        if (context == EMV_CONTEXT_KERNEL_3 && names[i].kernel3)
+            return names[i].kernel3;
+        if (names[i].generic)
+            return names[i].generic;
+        break;
+    }
+    return emv_get_tag_name(tlv);
+}
+
+static void emv_print_tag_row(void *data, const struct tlv *tlv, int level, bool is_leaf) {
+    const emv_context_t *context = data;
+    (void)level;
+    if (is_leaf && !tlv_is_constructed(tlv))
+        emv_print_tag_table_row(tlv, emv_tag_map_name(tlv, *context));
+}
+
+void emv_print_tag_map(const char *source, const struct tlvdb *response, emv_context_t context) {
+    PrintAndLogEx(INFO, "--- " _CYAN_("%s tags"), source);
+    emv_print_tag_table_header();
+    const struct tlv *root = tlvdb_get_tlv(response);
+    if (root && root->tag == 0x80 && tlvdb_elm_get_next(response)) {
+        emv_print_tag_table_row(root, emv_get_tag_name(root));
+        PrintAndLogEx(INFO, "  Decoded from template 80");
+        response = tlvdb_elm_get_next(response);
+    }
+    tlvdb_visit(response, emv_print_tag_row, &context, 0);
 }
 
 bool emv_tag_dump(const struct tlv *tlv, int level) {
