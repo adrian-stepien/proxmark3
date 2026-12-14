@@ -129,12 +129,8 @@ const unsigned char d_ssd1[] = {
 };
 
 static const struct tlv ssd1_tlv = {
-    .len = sizeof(d_ssd1),
+    .len = sizeof(d_ssd1) - 2, // The signed input ends with the AIP.
     .value = d_ssd1,
-};
-
-const unsigned char d_pan[] = {
-    0x52, 0x85, 0x88, 0x12, 0x54, 0x34, 0x56, 0x53,
 };
 
 const unsigned char d_dd1[] = {
@@ -319,12 +315,15 @@ static int dda_test_raw(bool verbose) {
 
 static int dda_test_pk(bool verbose) {
     const struct emv_pk *pk = &mchip_05;
-    struct tlvdb *db;
+    // Get the PAN and SDA tag list from the signed records.
+    struct tlvdb *db = tlvdb_parse_multi(ssd1_tlv.value, ssd1_tlv.len);
+    if (!db)
+        return 1;
 
-    db = tlvdb_external(0x90, sizeof(d_issuer_cert), d_issuer_cert);
+    tlvdb_add(db, tlvdb_external(0x82, 2, d_ssd1 + ssd1_tlv.len));
+    tlvdb_add(db, tlvdb_external(0x90, sizeof(d_issuer_cert), d_issuer_cert));
     tlvdb_add(db, tlvdb_external(0x9f32, sizeof(d_issuer_exp), d_issuer_exp));
     tlvdb_add(db, tlvdb_external(0x92, sizeof(d_issuer_rem), d_issuer_rem));
-    tlvdb_add(db, tlvdb_external(0x5a, sizeof(d_pan), d_pan));
 
     struct emv_pk *ipk = emv_pki_recover_issuer_cert(pk, db);
     if (!ipk) {

@@ -100,7 +100,7 @@ const unsigned char ssd1[] = {
 };
 
 static const struct tlv ssd1_tlv = {
-    .len = sizeof(ssd1),
+    .len = sizeof(ssd1) - 2, // The signed input ends with the AIP.
     .value = ssd1,
 };
 
@@ -233,6 +233,9 @@ static int sda_test_pk(bool verbose) {
         return 2;
     }
 
+    static const uint8_t tag_list[] = {0x82};
+    tlvdb_add(db, tlvdb_external(EMV_SDA_TAG_LIST, sizeof(tag_list), tag_list));
+    tlvdb_add(db, tlvdb_external(0x82, 2, ssd1 + ssd1_tlv.len));
     tlvdb_add(db, tlvdb_external(0x93, sizeof(ssad_cr), ssad_cr));
 
     struct tlvdb *dacdb = emv_pki_recover_dac(ipk, db, &ssd1_tlv);
@@ -263,7 +266,53 @@ static int sda_test_pk(bool verbose) {
     return 0;
 }
 
+static bool sda_test_tag_list(void) {
+    const struct tlv list = {EMV_SDA_TAG_LIST, 1, (const uint8_t[]) {0x82}};
+    const struct tlv extra = {EMV_SDA_TAG_LIST, 2, (const uint8_t[]) {0x82, 0x82}};
+    const struct tlv wrong = {EMV_SDA_TAG_LIST, 1, (const uint8_t[]) {0x94}};
+    const struct tlv aip = {0x82, 2, ssd1 + ssd1_tlv.len};
+    const struct tlv short_aip = {0x82, 1, aip.value};
+    const struct tlv *value = NULL;
+
+    return emv_pki_sda_aip(&list, &aip, &value) && value == &aip &&
+           emv_pki_sda_aip(NULL, &aip, &value) && !value &&
+           !emv_pki_sda_aip(&extra, &aip, &value) &&
+           !emv_pki_sda_aip(&wrong, &aip, &value) &&
+           !emv_pki_sda_aip(&list, NULL, &value) &&
+           !emv_pki_sda_aip(&list, &short_aip, &value);
+}
+
+static bool sda_test_key_fields(void) {
+    uint8_t padded[] = {PK_RSA, 2, 1, 1, 2, 0xbb};
+    const uint8_t split[] = {PK_RSA, 4, 3, 1, 2};
+    const struct tlv small = {0x9f32, 1, (const uint8_t[]) {3}};
+    const struct tlv large = {0x9f32, 3, (const uint8_t[]) {1, 0, 1}};
+    const struct tlv bad = {0x9f32, 1, (const uint8_t[]) {5}};
+
+    if (emv_pki_key_error(padded, sizeof(padded), 4, 0, &small) ||
+            emv_pki_key_error(split, sizeof(split), 4, 2, &large))
+        return false;
+    padded[5] = 0;
+    return emv_pki_key_error(padded, sizeof(padded), 4, 0, &small) &&
+           emv_pki_key_error(split, sizeof(split), 4, 1, &large) &&
+           emv_pki_key_error(split, sizeof(split), 4, 3, &large) &&
+           emv_pki_key_error(split, sizeof(split), 4, 2, &small) &&
+           emv_pki_key_error(split, sizeof(split), 3, 2, &large) &&
+           emv_pki_key_error(padded, sizeof(padded) - 1, 4, 0, &bad);
+}
+
 int exec_sda_test(bool verbose) {
+    if (!sda_test_key_fields()) {
+        PrintAndLogEx(WARNING, "RSA certificate field test failed");
+        return 1;
+    }
+    PrintAndLogEx(SUCCESS, "RSA certificate field test ( %s )", _GREEN_("ok"));
+
+    if (!sda_test_tag_list()) {
+        PrintAndLogEx(WARNING, "SDA tag list test failed");
+        return 1;
+    }
+
     int ret = sda_test_raw(verbose);
     if (ret) {
         PrintAndLogEx(WARNING, "SDA raw test ( %s )", _RED_("fa1l"));
