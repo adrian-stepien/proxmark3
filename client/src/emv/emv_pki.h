@@ -26,7 +26,11 @@
 
 void PKISetStrictExecution(bool se);
 
-unsigned char *emv_pki_sdatl_fill(const struct tlvdb *db, size_t *sdatl_len);
+#define EMV_SDA_TAG_LIST 0x9f4a
+
+const char *emv_pki_key_error(const uint8_t *fields, size_t len, size_t max_len, size_t remainder_len,
+                              const struct tlv *exponent);
+bool emv_pki_sda_aip(const struct tlv *tag_list, const struct tlv *aip, const struct tlv **sda_aip);
 struct emv_pk *emv_pki_recover_issuer_cert(const struct emv_pk *pk, struct tlvdb *db);
 struct emv_pk *emv_pki_recover_icc_cert(const struct emv_pk *pk, struct tlvdb *db, const struct tlv *sda_tlv);
 struct emv_pk *emv_pki_recover_icc_pe_cert(const struct emv_pk *pk, struct tlvdb *db);

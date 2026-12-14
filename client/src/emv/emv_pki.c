@@ -40,7 +40,7 @@ void PKISetStrictExecution(bool se) {
 static const unsigned char empty_tlv_value[] = {0};
 static const struct tlv empty_tlv = {.tag = 0x0, .len = 0, .value = empty_tlv_value};
 
-static size_t emv_pki_hash_psn[256] = { 0, 0, 11, 2, 17, 2, };
+static const size_t emv_pki_hash_psn[256] = { 0, 0, 11, 2, 17, 2, };
 
 static unsigned char *emv_pki_decode_message(const struct emv_pk *enc_pk,
                                              uint8_t msgtype,
@@ -88,8 +88,8 @@ static unsigned char *emv_pki_decode_message(const struct emv_pk *enc_pk,
     }
 
     size_t hash_pos = emv_pki_hash_psn[msgtype];
-    if (hash_pos == 0 || hash_pos > data_len) {
-        PrintAndLogEx(WARNING, "ERROR: Cant get hash position in the certificate");
+    if (!hash_pos || hash_pos >= data_len - 1) {
+        PrintAndLogEx(WARNING, "ERROR: Invalid hash position in the certificate");
         free(data);
         return NULL;
     }
@@ -103,7 +103,14 @@ static unsigned char *emv_pki_decode_message(const struct emv_pk *enc_pk,
     }
 
     size_t hash_len = crypto_hash_get_size(ch);
-    crypto_hash_write(ch, data + 1, data_len - 2 - hash_len);
+    if (hash_len >= data_len - 1 - hash_pos) {
+        PrintAndLogEx(WARNING, "ERROR: Certificate too short for its hash");
+        crypto_hash_close(ch);
+        free(data);
+        return NULL;
+    }
+    size_t hash_start = data_len - 1 - hash_len;
+    crypto_hash_write(ch, data + 1, hash_start - 1);
 
     va_start(vl, tlv_count);
     for (int i = 0; i < tlv_count; i++) {
@@ -115,12 +122,10 @@ static unsigned char *emv_pki_decode_message(const struct emv_pk *enc_pk,
     }
     va_end(vl);
 
-    uint8_t hash[hash_len];
-    memset(hash, 0, hash_len);
-    memcpy(hash, crypto_hash_read(ch), hash_len);
-    if (memcmp(data + data_len - 1 - hash_len, hash, hash_len)) {
+    const uint8_t *hash = crypto_hash_read(ch);
+    if (memcmp(data + hash_start, hash, hash_len)) {
         PrintAndLogEx(WARNING, "ERROR: Calculated wrong hash");
-        PrintAndLogEx(WARNING, "decoded:    " _YELLOW_("%s"), sprint_hex(data + data_len - 1 - hash_len, hash_len));
+        PrintAndLogEx(WARNING, "decoded:    " _YELLOW_("%s"), sprint_hex(data + hash_start, hash_len));
         PrintAndLogEx(WARNING, "calculated: " _YELLOW_("%s"), sprint_hex(hash, hash_len));
 
         if (strictExecution) {
@@ -131,7 +136,7 @@ static unsigned char *emv_pki_decode_message(const struct emv_pk *enc_pk,
     }
 
     crypto_hash_close(ch);
-    *len = data_len - hash_len - 1;
+    *len = hash_start;
     return data;
 }
 
@@ -149,7 +154,7 @@ static unsigned emv_cn_length(const struct tlv *tlv) {
 }
 
 static unsigned char emv_cn_get(const struct tlv *tlv, unsigned pos) {
-    if (pos > tlv->len * 2)
+    if (pos / 2 >= tlv->len)
         return 0xf;
 
     unsigned char c = tlv->value[pos / 2];
@@ -160,20 +165,45 @@ static unsigned char emv_cn_get(const struct tlv *tlv, unsigned pos) {
         return c >> 4;
 }
 
-static struct emv_pk *emv_pki_decode_key_ex(const struct emv_pk *enc_pk,
-                                            unsigned char msgtype,
-                                            const struct tlv *pan_tlv,
-                                            const struct tlv *cert_tlv,
-                                            const struct tlv *exp_tlv,
-                                            const struct tlv *rem_tlv,
-                                            const struct tlv *add_tlv,
-                                            const struct tlv *sdatl_tlv,
-                                            bool showData
-                                           ) {
+// Book 2 v4.4, sections 5 and 6: RSA exponents 3 and 65537.
+static bool emv_pki_valid_exponent(const struct tlv *exp) {
+    static const uint8_t exponent_65537[] = {0x01, 0x00, 0x01};
+    return (exp->len == 1 && exp->value[0] == 3) ||
+           (exp->len == sizeof(exponent_65537) && !memcmp(exp->value, exponent_65537, sizeof(exponent_65537)));
+}
+
+// Book 2 v4.4, Tables 6, 13 and 14: the remainder fills only the missing key bytes.
+const char *emv_pki_key_error(const uint8_t *fields, size_t len, size_t max_len, size_t remainder_len,
+                              const struct tlv *exponent) {
+    // Algorithm, modulus length, exponent length and the part of the key in the certificate.
+    if (!fields || len < 3)
+        return "Incomplete public key certificate";
+    size_t pk_len = fields[1];
+    size_t available = len - 3;
+    if (!pk_len || pk_len > max_len || remainder_len != pk_len - MIN(pk_len, available))
+        return "Invalid public key or remainder length";
+    if (fields[0] != PK_RSA)
+        return "Unsupported public key algorithm";
+    if (!exponent || !exponent->value || exponent->len != fields[2] || !emv_pki_valid_exponent(exponent))
+        return "Invalid RSA public exponent";
+    for (size_t i = pk_len; i < available; i++) {
+        if (fields[3 + i] != 0xbb)
+            return "Invalid public key padding";
+    }
+    return NULL;
+}
+
+static struct emv_pk *emv_pki_decode_key(const struct emv_pk *enc_pk,
+                                         unsigned char msgtype,
+                                         const struct tlv *pan_tlv,
+                                         const struct tlv *cert_tlv,
+                                         const struct tlv *exp_tlv,
+                                         const struct tlv *rem_tlv,
+                                         const struct tlv *add_tlv,
+                                         const struct tlv *sda_aip) {
     size_t pan_length;
     unsigned char *data;
     size_t data_len;
-    size_t pk_len;
 
     if (!cert_tlv || !exp_tlv || !pan_tlv)
         return NULL;
@@ -190,22 +220,16 @@ static struct emv_pk *emv_pki_decode_key_ex(const struct emv_pk *enc_pk,
         return NULL;
     }
 
-    data = emv_pki_decode_message(enc_pk, msgtype, &data_len,
-                                  cert_tlv,
-                                  5,
-                                  rem_tlv,
-                                  exp_tlv,
-                                  add_tlv,
-                                  sdatl_tlv,
-                                  (uint8_t *)NULL);
-    if (!data || data_len < 11 + pan_length) {
-        PrintAndLogEx(WARNING, "ERROR: Can't decode message");
+    data = emv_pki_decode_message(enc_pk, msgtype, &data_len, cert_tlv, 4,
+                                  rem_tlv, exp_tlv, add_tlv, sda_aip);
+    if (!data)
         return NULL;
-    }
 
-    if (showData) {
-        PrintAndLogEx(SUCCESS, "Recovered data:");
-        print_buffer(data, data_len, 1);
+    struct emv_pk *pk = NULL;
+    const size_t key_offset = 11 + pan_length;
+    if (data_len < key_offset) {
+        PrintAndLogEx(WARNING, "ERROR: Incomplete public key certificate");
+        goto out;
     }
 
     /* Perform the rest of checks here */
@@ -221,35 +245,27 @@ static struct emv_pk *emv_pki_decode_key_ex(const struct emv_pk *enc_pk,
     if (((msgtype == 2) && (pan2_len < 4 || pan2_len > pan_len)) ||
             ((msgtype == 4) && (pan2_len != pan_len))) {
         PrintAndLogEx(WARNING, "ERROR: Invalid PAN lengths");
-        free(data);
-
-        return NULL;
+        goto out;
     }
 
-    unsigned i;
-    for (i = 0; i < pan2_len; i++)
+    for (unsigned i = 0; i < pan2_len; i++) {
         if (emv_cn_get(pan_tlv, i) != emv_cn_get(&pan2_tlv, i)) {
             PrintAndLogEx(WARNING, "ERROR: PAN data mismatch");
-            PrintAndLogEx(WARNING, "tlv  pan " _YELLOW_("%s"), sprint_hex(pan_tlv->value, pan_tlv->len));
-            PrintAndLogEx(WARNING, "cert pan " _YELLOW_("%s"), sprint_hex(pan2_tlv.value, pan2_tlv.len));
-            free(data);
-
-            return NULL;
+            goto out;
         }
-
-    pk_len = data[9 + pan_length];
-    if (pk_len > data_len - 11 - pan_length + rem_tlv->len) {
-        PrintAndLogEx(WARNING, "ERROR: Invalid pk length");
-        free(data);
-        return NULL;
     }
 
-    if (exp_tlv->len != data[10 + pan_length]) {
-        free(data);
-        return NULL;
+    const uint8_t *fields = data + 8 + pan_length;
+    const char *error = emv_pki_key_error(fields, data_len - (8 + pan_length), enc_pk->mlen, rem_tlv->len, exp_tlv);
+    if (error) {
+        PrintAndLogEx(WARNING, "ERROR: %s", error);
+        goto out;
     }
-
-    struct emv_pk *pk = emv_pk_new(pk_len, exp_tlv->len);
+    size_t pk_len = data[9 + pan_length];
+    size_t key_in_cert = pk_len - rem_tlv->len;
+    pk = emv_pk_new(pk_len, exp_tlv->len);
+    if (!pk)
+        goto out;
 
     memcpy(pk->rid, enc_pk->rid, 5);
     pk->index = enc_pk->index;
@@ -261,27 +277,14 @@ static struct emv_pk *emv_pki_decode_key_ex(const struct emv_pk *enc_pk,
     memcpy(pk->pan, data + 2, pan_length);
     memset(pk->pan + pan_length, 0xff, 10 - pan_length);
 
-    memcpy(pk->modulus, data + 11 + pan_length,
-           pk_len < data_len - (11 + pan_length) ?
-           pk_len :
-           data_len - (11 + pan_length));
-    memcpy(pk->modulus + data_len - (11 + pan_length), rem_tlv->value, rem_tlv->len);
+    memcpy(pk->modulus, data + key_offset, key_in_cert);
+    if (rem_tlv->len)
+        memcpy(pk->modulus + key_in_cert, rem_tlv->value, rem_tlv->len);
     memcpy(pk->exp, exp_tlv->value, exp_tlv->len);
 
+out:
     free(data);
     return pk;
-}
-
-static struct emv_pk *emv_pki_decode_key(const struct emv_pk *enc_pk,
-                                         unsigned char msgtype,
-                                         const struct tlv *pan_tlv,
-                                         const struct tlv *cert_tlv,
-                                         const struct tlv *exp_tlv,
-                                         const struct tlv *rem_tlv,
-                                         const struct tlv *add_tlv,
-                                         const struct tlv *sdatl_tlv
-                                        ) {
-    return emv_pki_decode_key_ex(enc_pk, msgtype, pan_tlv, cert_tlv, exp_tlv, rem_tlv, add_tlv, sdatl_tlv, false);
 }
 
 struct emv_pk *emv_pki_recover_issuer_cert(const struct emv_pk *pk, struct tlvdb *db) {
@@ -294,25 +297,41 @@ struct emv_pk *emv_pki_recover_issuer_cert(const struct emv_pk *pk, struct tlvdb
                               NULL);
 }
 
+// EMV Book 3 v4.4, section 10.3: the optional list can only name the AIP.
+// https://www.emvco.com/specifications/book-3-application-specification-2/
+bool emv_pki_sda_aip(const struct tlv *tag_list, const struct tlv *aip, const struct tlv **sda_aip) {
+    *sda_aip = NULL;
+    if (!tag_list || !tag_list->len)
+        return true;
+
+    if (tag_list->tag != EMV_SDA_TAG_LIST || tag_list->len != 1 || tag_list->value[0] != 0x82 ||
+            !aip || aip->tag != 0x82 || aip->len != 2)
+        return false;
+
+    *sda_aip = aip;
+    return true;
+}
+
+static bool emv_pki_get_sda_aip(const struct tlvdb *db, const struct tlv **aip) {
+    if (emv_pki_sda_aip(tlvdb_get(db, EMV_SDA_TAG_LIST, NULL), tlvdb_get(db, 0x82, NULL), aip))
+        return true;
+
+    PrintAndLogEx(WARNING, "Invalid static data authentication tag list (9F4A) or application interchange profile (82)");
+    return false;
+}
+
 struct emv_pk *emv_pki_recover_icc_cert(const struct emv_pk *pk, struct tlvdb *db, const struct tlv *sda_tlv) {
-    size_t sdatl_len;
-    unsigned char *sdatl = emv_pki_sdatl_fill(db, &sdatl_len);
-    struct tlv sda_tdata = {
-        .tag = 0x00,        // dummy tag
-        .len = sdatl_len,
-        .value = sdatl
-    };
+    const struct tlv *sda_aip;
+    if (!emv_pki_get_sda_aip(db, &sda_aip))
+        return NULL;
 
-    struct emv_pk *res = emv_pki_decode_key(pk, 4,
-                                            tlvdb_get(db, 0x5a, NULL),
-                                            tlvdb_get(db, 0x9f46, NULL),
-                                            tlvdb_get(db, 0x9f47, NULL),
-                                            tlvdb_get(db, 0x9f48, NULL),
-                                            sda_tlv,
-                                            &sda_tdata);
-
-    free(sdatl); // calloc here: emv_pki_sdatl_fill
-    return res;
+    return emv_pki_decode_key(pk, 4,
+                              tlvdb_get(db, 0x5a, NULL),
+                              tlvdb_get(db, 0x9f46, NULL),
+                              tlvdb_get(db, 0x9f47, NULL),
+                              tlvdb_get(db, 0x9f48, NULL),
+                              sda_tlv,
+                              sda_aip);
 }
 
 struct emv_pk *emv_pki_recover_icc_pe_cert(const struct emv_pk *pk, struct tlvdb *db) {
@@ -325,62 +344,22 @@ struct emv_pk *emv_pki_recover_icc_pe_cert(const struct emv_pk *pk, struct tlvdb
                               NULL);
 }
 
-unsigned char *emv_pki_sdatl_fill(const struct tlvdb *db, size_t *sdatl_len) {
-    uint8_t buf[2048] = {0};
-    size_t len = 0;
-
-    *sdatl_len = 0;
-
-    const struct tlv *sda_tl = tlvdb_get(db, 0x9f4a, NULL);
-    if (!sda_tl || sda_tl->len == 0)
-        return NULL;
-
-    for (int i = 0; i < sda_tl->len; i++) {
-        uint32_t tag = sda_tl->value[i]; // here may be multibyte, but now not
-        const struct tlv *elm = tlvdb_get(db, tag, NULL);
-        if (elm) {
-            memcpy(&buf[len], elm->value, elm->len);
-            len += elm->len;
-        }
-    }
-
-    if (len) {
-        *sdatl_len = len;
-        unsigned char *value = calloc(1, len);
-        if (value == NULL) {
-            PrintAndLogEx(WARNING, "Failed to allocate memory");
-            return NULL;
-        }
-        memcpy(value, buf, len);
-        return value;
-    }
-
-    return NULL;
-}
-
 struct tlvdb *emv_pki_recover_dac_ex(const struct emv_pk *enc_pk, const struct tlvdb *db, const struct tlv *sda_tlv, bool showData) {
     size_t data_len = 0;
 
     // Static Data Authentication Tag List
-    size_t sdatl_len;
-    unsigned char *sdatl = emv_pki_sdatl_fill(db, &sdatl_len);
-    struct tlv sda_tdata = {
-        .tag = 0x00,        // dummy tag
-        .len = sdatl_len,
-        .value = sdatl
-    };
+    const struct tlv *sda_aip;
+    if (!emv_pki_get_sda_aip(db, &sda_aip))
+        return NULL;
 
     unsigned char *data = emv_pki_decode_message(enc_pk, 3, &data_len,
                                                  tlvdb_get(db, 0x93, NULL),
-                                                 3,
-                                                 sda_tlv,
-                                                 &sda_tdata,
-                                                 (uint8_t *)NULL);
+                                                 2, sda_tlv, sda_aip);
 
-    free(sdatl); // calloc here: emv_pki_sdatl_fill
-
-    if (!data || data_len < 5)
+    if (!data || data_len < 5) {
+        free(data);
         return NULL;
+    }
 
     if (showData) {
         PrintAndLogEx(SUCCESS, "Recovered data:");
