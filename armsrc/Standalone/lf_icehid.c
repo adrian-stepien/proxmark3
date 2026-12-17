@@ -61,10 +61,11 @@
  * 1. mem spiffs remove -f lf_hidcollect.log
  */
 
+#undef LF_HIDCOLLECT_LOGFILE
 #define LF_HIDCOLLECT_LOGFILE "lf_hidcollect.log"
 
 
-static void DownloadLogInstructions(void) {
+static void icehid_download_log_instructions(void) {
     Dbprintf("");
     Dbprintf("[=] To get the logfile from flash and display it:");
     Dbprintf("[=] " _YELLOW_("1.") " mem spiffs dump -s "LF_HIDCOLLECT_LOGFILE" -d "LF_HIDCOLLECT_LOGFILE);
@@ -74,7 +75,7 @@ static void DownloadLogInstructions(void) {
 
 bool log_exists;
 
-static void append(uint8_t *entry, size_t entry_len) {
+static void icehid_append(uint8_t *entry, size_t entry_len) {
 
     LED_B_ON();
     if (log_exists == false) {
@@ -133,7 +134,7 @@ static uint32_t IceEM410xdemod(void) {
                 (uint32_t)(lo & 0xFFFFFF));
     }
 
-    append(entry, strlen((char *)entry));
+    icehid_append(entry, strlen((char *)entry));
     Dbprintf("%s", entry);
     BigBuf_free();
     return PM3_SUCCESS;
@@ -185,7 +186,7 @@ static uint32_t IceAWIDdemod(void) {
         }
     }
 
-    append(entry, strlen((char *)entry));
+    icehid_append(entry, strlen((char *)entry));
     Dbprintf("%s", entry);
     BigBuf_free();
     return PM3_SUCCESS;
@@ -229,7 +230,7 @@ static uint32_t IceIOdemod(void) {
             , lo
            );
 
-    append(entry, strlen((char *)entry));
+    icehid_append(entry, strlen((char *)entry));
     Dbprintf("%s", entry);
     BigBuf_free();
     return PM3_SUCCESS;
@@ -269,7 +270,7 @@ static uint32_t IceHIDDemod(void) {
                     (lo >> 1) & 0xFFFF
                    );
 
-            append(entry, strlen((char *)entry));
+            icehid_append(entry, strlen((char *)entry));
 
         } else {  //standard HID tags 44/96 bits
             uint8_t bitlen = 0;
@@ -318,7 +319,7 @@ static uint32_t IceHIDDemod(void) {
                     cardnum
                    );
 
-            append(entry, strlen((char *)entry));
+            icehid_append(entry, strlen((char *)entry));
         }
 
         Dbprintf("%s", entry);
@@ -399,6 +400,6 @@ void RunMod(void) {
     LED_C_OFF();
 
     LEDsoff();
-    DownloadLogInstructions();
+    icehid_download_log_instructions();
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
 }

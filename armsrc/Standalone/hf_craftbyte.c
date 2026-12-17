@@ -32,7 +32,9 @@
 #include "protocols.h"
 #include "cmd.h"
 
+#undef STATE_READ
 #define STATE_READ 0
+#undef STATE_EMUL
 #define STATE_EMUL 1
 
 void ModInfo(void) {

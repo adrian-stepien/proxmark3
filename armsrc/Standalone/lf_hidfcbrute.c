@@ -55,11 +55,12 @@
 // In some systems, card number 1 is valid, so this may be a good starting point.
 #define CARD_NUMBER 1
 
+#undef LF_HIDCOLLECT_LOGFILE
 #define LF_HIDCOLLECT_LOGFILE "lf_hid_fcbrute.log"
 
 static void hid_calculate_checksum_and_set(uint32_t *high, uint32_t *low, uint32_t cardnum, uint32_t fc);
 
-static void append(uint8_t *entry, size_t entry_len) {
+static void hidfcbrute_append(uint8_t *entry, size_t entry_len) {
     LED_B_ON();
     DbpString("Writing... ");
     DbpStringEx(FLAG_LOG, (char *)entry, strlen((char *)entry));
@@ -143,7 +144,7 @@ void RunMod(void) {
             memset(entry, 0, sizeof(entry));
 
             sprintf((char *)entry, "FC: %"PRIu32"\n", fc);
-            append(entry, strlen((char *)entry));
+            hidfcbrute_append(entry, strlen((char *)entry));
         }
 
         // Calculate data required for a HID card

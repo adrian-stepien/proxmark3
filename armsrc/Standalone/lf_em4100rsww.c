@@ -61,25 +61,27 @@
 
 #ifdef WITH_FLASH
 #include "flashmem.h"
-char *filename = "lf";
+char *rsww_filename = "lf";
 char *filenameLast = "lf-last";
 #endif
 
+#undef LF_CLOCK
 #define LF_CLOCK 64 // for 125kHz
+#undef LF_RWSB_T55XX_TYPE
 #define LF_RWSB_T55XX_TYPE 1 // Tag type: 0 - T5555, 1-T55x7
 
-static uint64_t low = 0;
+static uint64_t rsww_low = 0;
 static uint64_t low2 = 0;
-static uint32_t high = 0;
+static uint32_t rsww_high = 0;
 static uint32_t high2 = 0;
-static unsigned char mode = 0;
+static unsigned char rsww_mode = 0;
 static int buflen;
 
 void ModInfo(void) {
     DbpString("=== LF EM4100 read/sim/write/wipe/validate ===");
 }
 
-static uint64_t rev_quads(uint64_t bits) {
+static uint64_t rsww_rev_quads(uint64_t bits) {
     uint64_t result = 0;
     for (int i = 0; i < 16; i++) {
         result += ((bits >> (60 - 4 * i)) & 0xf) << (4 * i);
@@ -87,7 +89,7 @@ static uint64_t rev_quads(uint64_t bits) {
     return result >> 24;
 }
 
-static void fill_buff(uint8_t bit) {
+static void rsww_fill_buff(uint8_t bit) {
     uint8_t *bba = BigBuf_get_addr();
     memset(bba + buflen, bit, LF_CLOCK / 2);
     buflen += (LF_CLOCK / 2);
@@ -95,44 +97,44 @@ static void fill_buff(uint8_t bit) {
     buflen += (LF_CLOCK / 2);
 }
 
-static void construct_EM410x_emul(uint64_t id) {
+static void rsww_construct_em410x_emul(uint64_t id) {
     int i, j;
     int binary[4] = {0, 0, 0, 0};
     int parity[4] = {0, 0, 0, 0};
     buflen = 0;
 
     for (i = 0; i < 9; i++)
-        fill_buff(1);
+        rsww_fill_buff(1);
 
     for (i = 0; i < 10; i++) {
         for (j = 3; j >= 0; j--, id /= 2)
             binary[j] = id % 2;
 
         for (j = 0; j < 4; j++)
-            fill_buff(binary[j]);
+            rsww_fill_buff(binary[j]);
 
-        fill_buff(binary[0] ^ binary[1] ^ binary[2] ^ binary[3]);
+        rsww_fill_buff(binary[0] ^ binary[1] ^ binary[2] ^ binary[3]);
         for (j = 0; j < 4; j++)
             parity[j] ^= binary[j];
     }
 
     for (j = 0; j < 4; j++)
-        fill_buff(parity[j]);
+        rsww_fill_buff(parity[j]);
 
-    fill_buff(0);
+    rsww_fill_buff(0);
 }
 
 #ifdef WITH_FLASH
-static void SaveIDtoFlash(uint64_t id) {
+static void rsww_save_id_to_flash(uint64_t id) {
     uint8_t bt[5];
     rdv40_spiffs_mount();
     for (int i = 0; i < 5; i++) {
         bt[4 - i] = (uint8_t)(id >> 8 * i & 0xff);
     }
-    if (exists_in_spiffs(filename))
-        rdv40_spiffs_append(filename, &bt[0], 5, RDV40_SPIFFS_SAFETY_NORMAL);
+    if (exists_in_spiffs(rsww_filename))
+        rdv40_spiffs_append(rsww_filename, &bt[0], 5, RDV40_SPIFFS_SAFETY_NORMAL);
     else
-        rdv40_spiffs_write(filename, &bt[0], 5, RDV40_SPIFFS_SAFETY_NORMAL);
+        rdv40_spiffs_write(rsww_filename, &bt[0], 5, RDV40_SPIFFS_SAFETY_NORMAL);
 
     if (exists_in_spiffs(filenameLast))
         rdv40_spiffs_remove(filenameLast, RDV40_SPIFFS_SAFETY_NORMAL);
@@ -140,7 +142,7 @@ static void SaveIDtoFlash(uint64_t id) {
     rdv40_spiffs_write(filenameLast, &bt[0], 5, RDV40_SPIFFS_SAFETY_NORMAL);
 }
 
-static bool ReadFlash(void) {
+static bool rsww_read_flash(void) {
     if (exists_in_spiffs(filenameLast) == false)
         return false;
 
@@ -148,17 +150,17 @@ static bool ReadFlash(void) {
     if (rdv40_spiffs_read(filenameLast, (uint8_t *) &bt, 5, RDV40_SPIFFS_SAFETY_NORMAL) < 0)
         return false;
 
-    low = bt[0];
-    low <<= 32;
-    low |= (bt[1] << 24) | (bt[2] << 16) | (bt[3] << 8) | bt[4];
-    low2 = low;
-    high = 0;
+    rsww_low = bt[0];
+    rsww_low <<= 32;
+    rsww_low |= (bt[1] << 24) | (bt[2] << 16) | (bt[3] << 8) | bt[4];
+    low2 = rsww_low;
+    rsww_high = 0;
     high2 = 0;
     return true;
 }
 #endif
 
-static void Wipe(void) {
+static void rsww_wipe(void) {
     DbpString("Wipe mode");
     LEDsoff();
 
@@ -189,10 +191,10 @@ static void Wipe(void) {
     }
 }
 
-static void Read(void) {
-    mode = 0;
+static void rsww_read(void) {
+    rsww_mode = 0;
 
-    while (low2 == 0 || mode == 0) {
+    while (low2 == 0 || rsww_mode == 0) {
         DbpString("Read");
         LEDsoff();
         LED_A_ON();
@@ -203,12 +205,12 @@ static void Read(void) {
 
         if (low2 != 0) {
             LED_B_ON();
-            low = low2;
-            high = high2;
-            mode = 1;
+            rsww_low = low2;
+            rsww_high = high2;
+            rsww_mode = 1;
 
 #ifdef WITH_FLASH
-            SaveIDtoFlash(low2);
+            rsww_save_id_to_flash(low2);
 #endif
 
             SpinDelay(50);
@@ -225,23 +227,23 @@ static void Read(void) {
 
         int b = BUTTON_CLICKED(1000);
 
-        if ((b == BUTTON_SINGLE_CLICK || b == BUTTON_HOLD) && low != 0) {
-            mode = 1;
+        if ((b == BUTTON_SINGLE_CLICK || b == BUTTON_HOLD) && rsww_low != 0) {
+            rsww_mode = 1;
             return;
         }
 
         if (b == BUTTON_DOUBLE_CLICK) {
-            Wipe();
+            rsww_wipe();
 
-            if (low != 0) {
-                mode = 1;
+            if (rsww_low != 0) {
+                rsww_mode = 1;
                 return;
             }
         }
     }
 }
 
-static void Validate(void) {
+static void rsww_validate(void) {
     DbpString("Validate");
     LEDsoff();
     LED_C_ON();
@@ -252,7 +254,7 @@ static void Validate(void) {
 
         lf_em410x_watch(1, &high2, &low2, false);
 
-        if (low == low2 && high == high2) {
+        if (rsww_low == low2 && rsww_high == high2) {
             LED_C_OFF();
             SpinDelay(150);
             for (int i = 0; i < 3; i++) {
@@ -285,14 +287,14 @@ static void Validate(void) {
     }
 }
 
-static void Write(void) {
+static void rsww_write(void) {
     DbpString("Write");
     LED_A_ON();
     LED_B_ON();
     copy_em410x_to_t55xx(LF_RWSB_T55XX_TYPE
                          , LF_CLOCK
-                         , (uint32_t)(low >> 32)
-                         , (uint32_t)(low & 0xffffffff)
+                         , (uint32_t)(rsww_low >> 32)
+                         , (uint32_t)(rsww_low & 0xffffffff)
                          , false
                         );
     SpinDelay(75);
@@ -308,7 +310,7 @@ static void Write(void) {
     }
 }
 
-static void Emulate(void) {
+static void rsww_emulate(void) {
     DbpString("Emulate");
     LEDsoff();
 
@@ -320,7 +322,7 @@ static void Emulate(void) {
     }
 
     LED_B_ON();
-    construct_EM410x_emul(rev_quads(low));
+    rsww_construct_em410x_emul(rsww_rev_quads(rsww_low));
     SimulateTagLowFrequencyEx(buflen, 0, false, -1);
 
     int b = BUTTON_CLICKED(800);
@@ -336,11 +338,11 @@ static void Emulate(void) {
     }
 
     if (b == BUTTON_SINGLE_CLICK)
-        Write();
+        rsww_write();
     else if (b == BUTTON_HOLD)
-        mode = 0;
+        rsww_mode = 0;
     else if (b == BUTTON_DOUBLE_CLICK)
-        Validate();
+        rsww_validate();
 }
 
 void RunMod() {
@@ -351,11 +353,11 @@ void RunMod() {
     WDT_HIT();
 
 #ifdef WITH_FLASH
-    if (ReadFlash())
-        mode = 1;
-    else Read();
+    if (rsww_read_flash())
+        rsww_mode = 1;
+    else rsww_read();
 #else
-    Read();
+    rsww_read();
 #endif
 
     for (;;) {
@@ -364,8 +366,8 @@ void RunMod() {
 
         if (data_available()) return;
 
-        if (mode == 0)
-            Read();
-        else Emulate();
+        if (rsww_mode == 0)
+            rsww_read();
+        else rsww_emulate();
     }
 }

@@ -83,7 +83,7 @@
 
 #define HF_15693SNIFF_LOGFILE "hf_15693sniff.trace"
 
-static void DownloadTraceInstructions(void) {
+static void hf_15sniff_download_trace_instructions(void) {
     Dbprintf("");
     Dbprintf("To get the trace from flash and display it:");
     Dbprintf("1. mem spiffs dump -s "HF_15693SNIFF_LOGFILE" -d hf_15693sniff.trace");
@@ -93,7 +93,7 @@ static void DownloadTraceInstructions(void) {
 
 void ModInfo(void) {
     DbpString(" HF 15693 SNIFF,  a ISO15693 sniffer with storing in flashmem (Nathan Glaser)");
-//    DownloadTraceInstructions();
+//    hf_15sniff_download_trace_instructions();
 }
 
 void RunMod(void) {
@@ -143,5 +143,5 @@ void RunMod(void) {
 
     Dbprintf("-=[ exit ]=-");
     LEDsoff();
-    DownloadTraceInstructions();
+    hf_15sniff_download_trace_instructions();
 }
