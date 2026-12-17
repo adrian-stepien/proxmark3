@@ -1140,6 +1140,11 @@ int SetHfFieldTimeout(uint32_t timeout_sec, bool quiet) {
     return resp.status;
 }
 
+bool PingReplyMatches(const PacketResponseNG *reply, const uint8_t *payload, size_t length) {
+    return reply->status == PM3_SUCCESS && reply->length == length &&
+           (length == 0 || memcmp(reply->data.asBytes, payload, length) == 0);
+}
+
 // check if we can communicate with Pm3
 int TestProxmark(pm3_device_t *dev) {
 
@@ -1175,7 +1180,7 @@ int TestProxmark(pm3_device_t *dev) {
         return PM3_ETIMEOUT;
     }
 
-    if (memcmp(data, resp.data.asBytes, len) != 0) {
+    if (!PingReplyMatches(&resp, data, len)) {
         if (is_ble_conn) {
             PrintAndLogEx(WARNING, "BLE: PM3 returned an invalid startup ping reply");
         }
