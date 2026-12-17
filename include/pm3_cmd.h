@@ -1697,6 +1697,79 @@ typedef struct {
     uint16_t rt_len;            // 0 if the ESP fw lacks runtime stats
 } PACKED bwm_info_t;
 
+// Standalone multi-mode launcher (STANDALONE=PM5MULTI) introspection and
+// favourite slots. The first four slots live in "pm5favs.conf" and
+// survive reboot; a slot holds a mode ID or is empty. Mode IDs are the
+// firmware's STANDALONE= names (e.g. "HF_14ASNIFF"), single-sourced from
+// the firmware's mode list.
+#define PM5MULTI_FAV_FILE "pm5favs.conf"
+#define CMD_STANDALONE_MODES 0x018E
+#define STANDALONE_MODE_ID_MAX 20 // longest mode ID is HF_DOEGOX_COMMIT (16 chars) + NUL
+#define STANDALONE_MODES_MAX 37 // every compiled-in mode of the PM5MULTI build
+typedef struct {
+    uint8_t count; // installed modes
+    char ids[STANDALONE_MODES_MAX][STANDALONE_MODE_ID_MAX];
+} PACKED standalone_modes_t;
+PM3_STATIC_ASSERT(sizeof(standalone_modes_t) == 741, standalone_modes_t);
+
+#define CMD_STANDALONE_FAVS 0x018F
+#define STANDALONE_FAV_SLOTS 4
+typedef struct {
+    // Not named "slots": that is a Windows API macro without WIN32_LEAN_AND_MEAN.
+    char favs[STANDALONE_FAV_SLOTS][STANDALONE_MODE_ID_MAX];
+} PACKED standalone_favs_t;
+PM3_STATIC_ASSERT(sizeof(standalone_favs_t) == 80, standalone_favs_t);
+
+// req: slot index + mode ID (empty clears the slot). resp: empty.
+#define CMD_STANDALONE_FAV_SET 0x0190
+typedef struct {
+    uint8_t slot; // Zero-based PM5 favourite slot index
+    char id[STANDALONE_MODE_ID_MAX];
+} PACKED standalone_fav_set_t;
+PM3_STATIC_ASSERT(sizeof(standalone_fav_set_t) == 21, standalone_fav_set_t);
+
+// Send the version byte with every FAVS request.
+#define PM5_FAV_VERSION 1
+#define PM5_FAV_MAX 15
+typedef struct {
+    uint8_t version;
+    uint8_t active;
+    char favs[PM5_FAV_MAX][STANDALONE_MODE_ID_MAX];
+} PACKED pm5_favorites_t;
+
+// Extended FAV_SET checks the selection before writing a single slot.
+typedef struct {
+    standalone_fav_set_t change;
+    uint8_t active;
+    char previous[STANDALONE_MODE_ID_MAX];
+} PACKED pm5_fav_update_t;
+
+#define CMD_PM5_BUTTON_SLOTS 0x0192
+typedef struct {
+    uint8_t previous;
+    uint8_t active;
+} PACKED pm5_button_slots_t;
+
+STATIC_FORCE_INLINE bool pm5_valid_slot_count(uint8_t count) {
+    return count == 1 || count == STANDALONE_FAV_SLOTS || count == PM5_FAV_MAX;
+}
+
+PM3_STATIC_ASSERT(sizeof(pm5_favorites_t) == 302, pm5_favorites_t);
+PM3_STATIC_ASSERT(sizeof(pm5_fav_update_t) == 42, pm5_fav_update_t);
+PM3_STATIC_ASSERT(sizeof(pm5_button_slots_t) == 2, pm5_button_slots_t);
+
+// Start a mode by ID, with its mode-specific input in a separate field
+// (e.g. unisniff's protocol). Empty input = the mode's default. Unlike
+// CMD_STANDALONE this is PM5MULTI-specific, so old clients and firmware
+// keep their 12-byte CMD_STANDALONE untouched. resp: empty, sent when the
+// mode returns.
+#define CMD_PM5_STANDALONE_START 0x0191
+typedef struct {
+    char id[STANDALONE_MODE_ID_MAX];
+    char input[STANDALONE_MODE_ID_MAX];
+} PACKED pm5_standalone_start_t;
+PM3_STATIC_ASSERT(sizeof(pm5_standalone_start_t) == 40, pm5_standalone_start_t);
+
 #define BWM_OTA_ACTION_BEGIN 0x00
 #define BWM_OTA_ACTION_WRITE 0x01
 #define BWM_OTA_ACTION_END   0x02

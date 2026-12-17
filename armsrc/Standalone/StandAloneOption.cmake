@@ -121,6 +121,10 @@
 | GDB_GATEWAY     | Read-only GDB server over USB CDC      |
 |                 | (PM5)                                  |
 +----------------------------------------------------------+
+| PM5MULTI        | Multi-mode launcher (all 37 LF/HF      |
+| (PM5)           | standalone modes) with 1, 4            |
+|                 | or 15 active favourites                |
++----------------------------------------------------------+
 ]]
 
 # Default standalone if no standalone specified
@@ -140,7 +144,7 @@ set(STANDALONE_MODES
     HF_14ASNIFF HF_14BSNIFF HF_15SNIFF HF_15SIM
     HF_AVEFUL HF_BOG HF_CARDHOPPER HF_COLIN HF_CRAFTBYTE HF_ICECLASS
     HF_LEGIC HF_LEGIC_RDV4 HF_LEGICSIM HF_MATTYRUN HF_MFCSIM HF_MSDSAL HF_REBLAY
-    HF_ST25_TEAROFF HF_TCPRST HF_TMUDFORD HF_UNISNIFF HF_YOUNG HF_EMVPNG DANKARMULTI GDB_GATEWAY)
+    HF_ST25_TEAROFF HF_TCPRST HF_TMUDFORD HF_UNISNIFF HF_YOUNG HF_EMVPNG DANKARMULTI GDB_GATEWAY PM5MULTI)
 # List of modes that require bluetooth
 set(STANDALONE_MODES_REQ_BT HF_CARDHOPPER HF_REBLAY)
 # List of modes that require smartcard
@@ -148,13 +152,14 @@ set(STANDALONE_MODES_REQ_SMARTCARD)
 # List of modes that require flash
 set(STANDALONE_MODES_REQ_FLASH
     LF_HIDFCBRUTE LF_ICEHID LF_NEXID LF_THAREXDE HF_BOG HF_COLIN
-    HF_ICECLASS HF_LEGIC_RDV4 HF_LEGICSIM HF_MFCSIM HF_ST25_TEAROFF)
+    HF_ICECLASS HF_LEGIC_RDV4 HF_LEGICSIM HF_MFCSIM HF_ST25_TEAROFF PM5MULTI)
 
 message(STATUS "STANDALONE = ${STANDALONE}")
 message(STATUS "STANDALONE_MODES = ${STANDALONE_MODES}")
 
 # Check if the specified standalone mode is valid, and set the corresponding definitions.
 #  'MATCHES' is used to check if the specified standalone mode is in the list of valid modes.
+#  PLATFORM may still be empty here: Hal.cmake, which caches it, is included later.
 if (DEFINED STANDALONE)
     if ("${STANDALONE_MODES}" MATCHES "${STANDALONE}")
         string(TOUPPER ${STANDALONE} STANDALONE_UPPER)
@@ -174,6 +179,10 @@ if (DEFINED STANDALONE)
         endif ()
     else ()
         message(FATAL_ERROR "Invalid STANDALONE: ${STANDALONE}. ${KNOWN_DEFINITIONS}")
+    endif ()
+    # PM5MULTI's mode list is 741 bytes; PM3 firmware caps a reply at 624.
+    if (STANDALONE STREQUAL "PM5MULTI" AND NOT PLATFORM STREQUAL "PM5")
+        message(FATAL_ERROR "STANDALONE=PM5MULTI needs PLATFORM=PM5: its mode-list reply is 741 bytes, over the 624 byte PM3 reply limit")
     endif ()
 endif ()
 
