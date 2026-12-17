@@ -348,7 +348,11 @@ void write_to_spiffs(const char *filename, const uint8_t *src, uint32_t size) {
         g_spiffs_op_res = SPIFFS_errno(&fs);
         Dbprintf("spiffs write `%s` failed, errno %i", filename, g_spiffs_op_res);
     }
-    SPIFFS_close(&fs, fd);
+    // The write may sit in the cache; close is what flushes it.
+    if (SPIFFS_close(&fs, fd) < 0 && g_spiffs_op_res == SPIFFS_OK) {
+        g_spiffs_op_res = SPIFFS_errno(&fs);
+        Dbprintf("spiffs close `%s` failed, errno %i", filename, g_spiffs_op_res);
+    }
 }
 
 void append_to_spiffs(const char *filename, const uint8_t *src, uint32_t size) {
@@ -381,10 +385,23 @@ void append_to_spiffs(const char *filename, const uint8_t *src, uint32_t size) {
 }
 
 void read_from_spiffs(const char *filename, uint8_t *dst, uint32_t size) {
+    g_spiffs_op_res = SPIFFS_OK;
     spiffs_close_cached();
     spiffs_file fd = SPIFFS_open(&fs, filename, SPIFFS_RDWR, 0);
-    if (SPIFFS_read(&fs, fd, dst, size) < 0) {
-        Dbprintf("spiffs read `%s` failed, errno %i", filename, SPIFFS_errno(&fs));
+    if (fd < 0) {
+        g_spiffs_op_res = SPIFFS_errno(&fs);
+        Dbprintf("spiffs open `%s` failed, errno %i", filename, g_spiffs_op_res);
+        return;
+    }
+    int32_t n = SPIFFS_read(&fs, fd, dst, size);
+    // SPIFFS may return fewer bytes than asked (damaged/short file): report it
+    // so callers do not use uninitialised tail bytes.
+    if (n < 0) {
+        g_spiffs_op_res = SPIFFS_errno(&fs);
+        Dbprintf("spiffs read `%s` failed, errno %i", filename, g_spiffs_op_res);
+    } else if ((uint32_t)n < size) {
+        g_spiffs_op_res = SPIFFS_ERR_END_OF_OBJECT;
+        Dbprintf("spiffs read `%s` short: %i of %u bytes", filename, n, size);
     }
     SPIFFS_close(&fs, fd);
 }
@@ -441,6 +458,13 @@ int exists_in_spiffs(const char *filename) {
     spiffs_stat stat;
     int rc = SPIFFS_stat(&fs, filename, &stat);
     return (rc == SPIFFS_OK);
+}
+
+int spiffs_file_status(const char *filename) {
+    spiffs_close_cached();
+    spiffs_stat stat;
+    int rc = SPIFFS_stat(&fs, filename, &stat);
+    return (rc == SPIFFS_OK) ? 0 : rc;
 }
 
 static RDV40SpiFFSFileType filetype_in_spiffs(const char *filename) {
