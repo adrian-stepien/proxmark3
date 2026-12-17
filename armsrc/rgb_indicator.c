@@ -33,9 +33,15 @@
 // (or any external RGB user) controls the LED.
 static volatile bool s_rgb_external = false;
 static bool s_pwr_led_setup = false;
+static int s_last_state = -1; // -1 unknown, 0 = off/USB, 1 = green/battery
 
 void rgb_indicator_set_external(bool owned) {
     s_rgb_external = owned;
+    if (owned == false) {
+        // Releasing forces a refresh: the external user may have left the LED
+        // in any state, and the cached state below may no longer match it.
+        s_last_state = -1;
+    }
 }
 
 // "Alive on battery" indicator. When the PM5 runs on battery (USB unplugged) it
@@ -45,7 +51,6 @@ void rgb_indicator_set_external(bool owned) {
 // yield the RGB to hf/lf tune (which claims it via rgb_indicator_set_external()).
 void rgb_indicator_update(void) {
     static uint32_t last_tick = 0;
-    static int last_state = -1;   // -1 unknown, 0 = off/USB, 1 = green/battery
 
     if ((last_tick != 0) && (GetTickCountDelta(last_tick) < PM5_PWR_LED_PERIOD_MS)) {
         return;
@@ -55,7 +60,7 @@ void rgb_indicator_update(void) {
     // While tune (or any external RGB user) owns the LED, do nothing and force a
     // refresh next time it is released.
     if (s_rgb_external) {
-        last_state = -1;
+        s_last_state = -1;
         return;
     }
 
@@ -65,20 +70,20 @@ void rgb_indicator_update(void) {
     }
 
     int on_battery = (Gpio_VUSB_Read() == false) ? 1 : 0;
-    if (on_battery == last_state) {
+    if (on_battery == s_last_state) {
         return;   // edge-triggered: only write RGB when the state changes
     }
 
     pm5_power_boost();   // I2C bit-bang timing assumes the full core clock
-    // Commit last_state only if the controller actually ACKed. On a cold boot the
+    // Commit s_last_state only if the controller actually ACKed. On a cold boot the
     // I2C RGB controller can still be powering up when the first write fires; if we
-    // latched last_state regardless, a NAK here would leave the LED dark until the
+    // latched it regardless, a NAK here would leave the LED dark until the
     // next state change (which never comes on battery). Retrying next cycle costs
     // one I2C poke and self-heals once the controller is ready.
     bool ok = on_battery ? RgbLedSet(0, 8, 0)   // dim green: alive, on battery
               : RgbLedSet(0, 0, 0);  // on USB: off (cable already signals power)
     if (ok) {
-        last_state = on_battery;
+        s_last_state = on_battery;
     }
     pm5_power_unboost();
 }
