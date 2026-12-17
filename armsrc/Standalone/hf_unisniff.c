@@ -180,6 +180,14 @@ void RunMod(void) {
                 break;
             }
         }
+        if (sniff_protocol == ARRAYLEN(protocols)) {
+            Dbprintf("Unknown protocol '%s', using compile-time default", bb);
+            for (sniff_protocol = 0; sniff_protocol < ARRAYLEN(protocols); sniff_protocol++) {
+                if (strcmp(protocols[sniff_protocol], HF_UNISNIFF_PROTOCOL) == 0) {
+                    break;
+                }
+            }
+        }
     } else {
         for (sniff_protocol = 0; sniff_protocol < ARRAYLEN(protocols); sniff_protocol++) {
             if (strcmp(protocols[sniff_protocol], HF_UNISNIFF_PROTOCOL) == 0) {
