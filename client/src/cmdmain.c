@@ -391,8 +391,16 @@ static int CmdHelp(const char *Cmd) {
 // Entry point into our code: called whenever the user types a command and
 // then presses Enter, which the full command line that they typed.
 //-----------------------------------------------------------------------------
+int CommandReceivedEx(const char *Cmd, bool interactive) {
+    bool was_interactive = g_session.interactive_command;
+    g_session.interactive_command = interactive;
+    int rc = CmdsParse(CommandTable, Cmd);
+    g_session.interactive_command = was_interactive;
+    return rc;
+}
+
 int CommandReceived(const char *Cmd) {
-    return CmdsParse(CommandTable, Cmd);
+    return CommandReceivedEx(Cmd, false);
 }
 
 command_t *getTopLevelCommandTable(void) {

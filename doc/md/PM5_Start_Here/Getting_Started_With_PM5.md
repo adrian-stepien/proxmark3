@@ -172,7 +172,40 @@ You have several options:
 
 ## Standalone Modes
 
-Standalone modes are disabled for now, to ease debugging.
+The button launcher requires PM5 firmware built with `STANDALONE=PM5MULTI`.
+A build with one compiled standalone mode uses that mode's own controls and has no favourites menu.
+
+At the client prompt, run `pm5 modes slots`. Use Up and Down to choose a layout, Enter to save or Esc to cancel.
+The PM5 remembers the layout and uses it the next time you hold the button for one second.
+
+| Layout | Button behaviour | LEDs |
+| --- | --- | --- |
+| 1 · Single | Release the button to run slot 1. Exiting returns to idle. | The selected mode controls the LEDs. An empty slot flashes A and returns to idle. |
+| 4 · Classic (default) | Tap to cycle, hold to select. | One light per slot, starting at D and moving towards A. |
+| 15 · Extended | Tap to cycle, hold to select. | A, B, C and D represent 8, 4, 2 and 1. For example, B and D together indicate slot 5. |
+
+Classic and Extended start on **Back** with the four slot LEDs off. Hold on Back to leave.
+Returning from a mode brings you back to its slot. Changing the layout hides or reveals slots and preserves all 15 assignments.
+
+### Editing favourites
+
+At the client prompt, `pm5 modes favs` opens the slot list. Use **Up** and **Down** to highlight a slot and **Enter** to edit it. To go straight to slot 2, use `pm5 modes favs -s 2`.
+
+- Choose a mode and press **Enter** to save, or press **0** then **Enter** to clear the slot. The editor returns to the slot you just edited.
+- Press **Left** to go back without saving. **Esc** or **Q** exits the editor and keeps earlier saves.
+- Press **S** in the slot list to change the layout. **Enter** applies it and **Esc** returns to the list without changing it.
+
+In scripts and one-shot commands, `pm5 modes favs` prints the active slots. Use `pm5 modes favs --interactive` to open the editor when running a one-shot command in a terminal.
+
+| Command | Effect |
+| --- | --- |
+| `pm5 modes slots -n 15` | Switch to Extended. |
+| `pm5 modes favs -s 2 -m <id>` | Set slot 2 to a mode ID from `pm5 modes list`. |
+| `pm5 modes favs -s 2 --clear` | Clear slot 2. |
+
+The Flipper app offers the same layouts under **Hardware → Standalone Modes**.
+From slot 1, press Up then OK to open setup. Reopen the page to see changes made by the client.
+Older PM5MULTI firmware keeps its original four slots and requires an update to change the count.
 
 ## Links to Further Reading
 

@@ -52,6 +52,7 @@ typedef struct {
     bool stdinOnTTY;
     bool stdoutOnTTY;
     bool supports_colors;
+    bool interactive_command; // true while dispatching a command typed at the prompt
     emojiMode_t emoji_mode;
     bool pm3_present;
     bool help_dump_mode;

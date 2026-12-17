@@ -23,6 +23,7 @@
 #include "cmdparser.h"    // command_t
 
 int CommandReceived(const char *Cmd);
+int CommandReceivedEx(const char *Cmd, bool interactive);
 int CmdRem(const char *Cmd);
 command_t *getTopLevelCommandTable(void);
 
