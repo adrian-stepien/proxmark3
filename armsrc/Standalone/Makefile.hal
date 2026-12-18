@@ -149,6 +149,10 @@ define KNOWN_STANDALONE_DEFINITIONS
 | DANKARMULTI      | Load multiple standalone modes.        |
 |                  | - Daniel Karling                       |
 +-----------------------------------------------------------+
+| PM5MULTI         | Multi-mode launcher (all 37 LF/HF      |
+| (PM5)            | standalone modes) with 1, 4            |
+|                  | or 15 active favourites                |
++-----------------------------------------------------------+
 | GDB_GATEWAY      | Read-only GDB server over USB CDC      |
 |                  | (PM5)                                  |
 +-----------------------------------------------------------+
@@ -158,10 +162,10 @@ endef
 STANDALONE_MODES := LF_SKELETON
 STANDALONE_MODES += LF_EM4100EMUL LF_EM4100RSWB LF_EM4100RSWW LF_EM4100RWC LF_HIDBRUTE LF_HIDFCBRUTE LF_ICEHID LF_MULTIHID LF_NEDAP_SIM LF_NEXID LF_PROXBRUTE LF_PROX2BRUTE LF_SAMYRUN LF_THAREXDE
 STANDALONE_MODES += HF_14ASNIFF HF_14BSNIFF HF_15SIM HF_15SNIFF HF_AVEFUL HF_BOG HF_CARDHOPPER HF_COLIN HF_CRAFTBYTE HF_DOEGOX_AUTH0 HF_DOEGOX_COMMIT HF_EMVPNG HF_ICECLASS HF_LEGIC HF_LEGIC_RDV4 HF_LEGICSIM HF_MATTYRUN HF_MFCSIM HF_MSDSAL HF_REBLAY HF_ST25_TEAROFF HF_TCPRST HF_TMUDFORD HF_UNISNIFF HF_YOUNG
-STANDALONE_MODES += DANKARMULTI GDB_GATEWAY
+STANDALONE_MODES += DANKARMULTI GDB_GATEWAY PM5MULTI
 STANDALONE_MODES_REQ_BT := HF_CARDHOPPER HF_REBLAY
 STANDALONE_MODES_REQ_SMARTCARD :=
-STANDALONE_MODES_REQ_FLASH := LF_HIDFCBRUTE LF_ICEHID LF_NEXID LF_THAREXDE HF_BOG HF_COLIN HF_ICECLASS HF_LEGIC_RDV4 HF_LEGICSIM HF_MFCSIM HF_ST25_TEAROFF
+STANDALONE_MODES_REQ_FLASH := LF_HIDFCBRUTE LF_ICEHID LF_NEXID LF_THAREXDE HF_BOG HF_COLIN HF_ICECLASS HF_LEGIC_RDV4 HF_LEGICSIM HF_MFCSIM HF_ST25_TEAROFF PM5MULTI
 ifneq ($(filter $(STANDALONE),$(STANDALONE_MODES)),)
     STANDALONE_PLATFORM_DEFS += -DWITH_STANDALONE_$(STANDALONE)
     ifneq ($(filter $(STANDALONE),$(STANDALONE_MODES_REQ_SMARTCARD)),)
@@ -172,6 +176,12 @@ ifneq ($(filter $(STANDALONE),$(STANDALONE_MODES)),)
     endif
     ifneq ($(filter $(STANDALONE),$(STANDALONE_MODES_REQ_BT)),)
         STANDALONE_REQ_DEFS += -DWITH_FPC_USART_HOST
+    endif
+    # PM5MULTI's mode list is 741 bytes; PM3 firmware caps a reply at 624.
+    ifneq ($(filter PM5MULTI,$(STANDALONE)),)
+        ifneq ($(PLATFORM),PM5)
+            $(error STANDALONE=PM5MULTI needs PLATFORM=PM5: its mode-list reply is 741 bytes, over the 624 byte PM3 reply limit)
+        endif
     endif
 else ifneq ($(STANDALONE),)
     $(error Invalid STANDALONE: $(STANDALONE). $(KNOWN_DEFINITIONS))

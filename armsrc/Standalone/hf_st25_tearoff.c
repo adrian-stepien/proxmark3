@@ -154,22 +154,22 @@ static unsigned long g_prng_seed = 1;                 // Used for PRNG
 //=============================================================================
 
 // Core utility functions
-static int dummy_rand(void);
+static int st25tb_dummy_rand(void);
 uint64_t bytes_to_num_le(const uint8_t *src, size_t len);
 
 // UI/LED interaction functions
-static void update_leds_mode(standalone_mode_t mode);
-static void indicate_success(void);
-static void indicate_failure(void);
+static void st25tb_update_leds_mode(standalone_mode_t mode);
+static void st25tb_indicate_success(void);
+static void st25tb_indicate_failure(void);
 
 // Flash storage operations
-static bool load_tags_from_flash(st25tb_data_t collection[MAX_SAVED_TAGS]);
-static bool save_tags_to_flash(const st25tb_data_t collection[MAX_SAVED_TAGS]);
-static int find_tag_by_uid(const uint64_t uid);
-static int find_free_tag_slot(void);
+static bool st25tb_load_tags_from_flash(st25tb_data_t collection[MAX_SAVED_TAGS]);
+static bool st25tb_save_tags_to_flash(const st25tb_data_t collection[MAX_SAVED_TAGS]);
+static int st25tb_find_tag_by_uid(const uint64_t uid);
+static int st25tb_find_free_tag_slot(void);
 
 // ISO14443B communication functions
-static void iso14443b_setup_light(void);
+static void st25tb_iso14443b_setup_light(void);
 
 // Tag read/write operations
 static bool st25tb_tag_get_basic_info(iso14b_card_select_t *card_info);
@@ -191,8 +191,8 @@ static void st25tb_tear_off_log(int tear_off_us, char *color, uint32_t value);
 static int8_t st25tb_tear_off_write_counter(uint8_t block_address, uint32_t target_value, uint32_t tear_off_adjustment_us, uint32_t safety_value);
 
 // Main application functions
-static void run_learn_function(void);
-static void run_restore_function(void);
+static void st25tb_run_learn_function(void);
+static void st25tb_run_restore_function(void);
 void ModInfo(void);
 void RunMod(void);
 
@@ -204,7 +204,7 @@ void RunMod(void);
  * @brief Simple PRNG implementation
  * @return Random integer
  */
-static int dummy_rand(void) {
+static int st25tb_dummy_rand(void) {
     g_prng_seed = g_prng_seed * 1103515245 + 12345;
     return (unsigned int)(g_prng_seed / 65536) % 32768;
 }
@@ -239,7 +239,7 @@ uint64_t bytes_to_num_le(const uint8_t *src, size_t len) {
  * @brief Update LEDs to indicate current mode and state
  * @param mode Current operation mode
  */
-static void update_leds_mode(standalone_mode_t mode) {
+static void st25tb_update_leds_mode(standalone_mode_t mode) {
     LEDsoff();
     if (mode == MODE_LEARN) {
         LED_D_ON();
@@ -251,7 +251,7 @@ static void update_leds_mode(standalone_mode_t mode) {
 /**
  * @brief Indicate successful operation with LED sequence
  */
-static void indicate_success(void) {
+static void st25tb_indicate_success(void) {
     // Blink Green LED (A) 3 times quickly for success
     for (int i = 0; i < 3; ++i) {
         LED_A_ON();
@@ -264,7 +264,7 @@ static void indicate_success(void) {
 /**
  * @brief Indicate failed operation with LED sequence
  */
-static void indicate_failure(void) {
+static void st25tb_indicate_failure(void) {
     // Blink Red LED (B) 3 times quickly for failure
     for (int i = 0; i < 3; ++i) {
         LED_B_ON();
@@ -283,7 +283,7 @@ static void indicate_failure(void) {
  * @param collection Array to store loaded data
  * @return true if successful, false otherwise
  */
-static bool load_tags_from_flash(st25tb_data_t collection[MAX_SAVED_TAGS]) {
+static bool st25tb_load_tags_from_flash(st25tb_data_t collection[MAX_SAVED_TAGS]) {
     // Check if file exists
     if (!exists_in_spiffs(HF_ST25TB_MULTI_SR_FILE)) {
         return false; // File doesn't exist, nothing to load
@@ -319,7 +319,7 @@ static bool load_tags_from_flash(st25tb_data_t collection[MAX_SAVED_TAGS]) {
  * @param collection Array of tag data to save
  * @return true if successful, false otherwise
  */
-static bool save_tags_to_flash(const st25tb_data_t collection[MAX_SAVED_TAGS]) {
+static bool st25tb_save_tags_to_flash(const st25tb_data_t collection[MAX_SAVED_TAGS]) {
     int res = rdv40_spiffs_write(HF_ST25TB_MULTI_SR_FILE, (uint8_t *)collection,
                                  sizeof(g_stored_tags), RDV40_SPIFFS_SAFETY_SAFE);
     return (res == SPIFFS_OK);
@@ -330,7 +330,7 @@ static bool save_tags_to_flash(const st25tb_data_t collection[MAX_SAVED_TAGS]) {
  * @param uid UID to search for
  * @return Index of tag in collection, or -1 if not found
  */
-static int find_tag_by_uid(const uint64_t uid) {
+static int st25tb_find_tag_by_uid(const uint64_t uid) {
     for (int i = 0; i < MAX_SAVED_TAGS; i++) {
         if (g_stored_tags[i].data_valid && g_stored_tags[i].uid == uid) {
             return i;
@@ -343,7 +343,7 @@ static int find_tag_by_uid(const uint64_t uid) {
  * @brief Find next empty slot in the collection
  * @return Index of empty slot, or -1 if collection is full
  */
-static int find_free_tag_slot(void) {
+static int st25tb_find_free_tag_slot(void) {
     for (int i = 0; i < MAX_SAVED_TAGS; i++) {
         if (!g_stored_tags[i].data_valid) {
             return i;
@@ -360,7 +360,7 @@ static int find_free_tag_slot(void) {
  * @brief Stripped version of "iso14443b_setup" that avoids unnecessary LED
  * operations and uses shorter delays
  */
-static void iso14443b_setup_light(void) {
+static void st25tb_iso14443b_setup_light(void) {
     RF_SWTICH_OFF();
 
     FpgaDownloadAndGo(FPGA_BITSTREAM_HF);
@@ -391,7 +391,7 @@ static void iso14443b_setup_light(void) {
  * @return true if successful, false otherwise
  */
 static bool st25tb_tag_get_basic_info(iso14b_card_select_t *card_info) {
-    iso14443b_setup_light();
+    st25tb_iso14443b_setup_light();
     int res = iso14443b_select_srx_card(card_info);
     RF_SWTICH_OFF();
     return (res == PM3_SUCCESS);
@@ -403,7 +403,7 @@ static bool st25tb_tag_get_basic_info(iso14b_card_select_t *card_info) {
  * @return true if successful, false otherwise
  */
 static bool st25tb_tag_read(st25tb_data_t *tag_data_slot) {
-    iso14443b_setup_light();
+    st25tb_iso14443b_setup_light();
     iso14b_card_select_t card_info;
     uint8_t block[ST25TB_BLOCK_SIZE];
     int res;
@@ -464,7 +464,7 @@ static bool st25tb_tag_restore(const st25tb_data_t *stored_data_slot) {
         return false;
     }
 
-    iso14443b_setup_light();
+    st25tb_iso14443b_setup_light();
     iso14b_card_select_t card_info;
     int res;
     bool success = true;
@@ -594,7 +594,7 @@ static void st25tb_tag_print(st25tb_data_t *tag) {
 static int st25tb_tear_off_read_block(uint8_t block_address, uint32_t *block_value) {
     int res;
     iso14b_card_select_t card;
-    iso14443b_setup_light();
+    st25tb_iso14443b_setup_light();
 
     res = iso14443b_select_srx_card(&card);
     if (res != PM3_SUCCESS) {
@@ -653,7 +653,7 @@ static bool st25tb_write_block_with_retry(uint8_t block_address, uint32_t target
  * @param tearoff_delay_us Tear-off delay in microseconds
  */
 static void st25tb_tear_off_write_block(uint8_t block_address, uint32_t data, uint16_t tearoff_delay_us) {
-    iso14443b_setup_light();
+    st25tb_iso14443b_setup_light();
 
     uint8_t block[ST25TB_BLOCK_SIZE];
     block[0] = (data & 0xFF);
@@ -817,7 +817,7 @@ static uint32_t st25tb_tear_off_next_value(uint32_t current_value, bool randomne
 
             // Optional randomization: flip a random bit below the found '0'
             if (randomness && value < 0xF0000000 && index > 1) {
-                value ^= ((uint32_t)1 << (dummy_rand() % index));
+                value ^= ((uint32_t)1 << (st25tb_dummy_rand() % index));
             }
             return value;
         }
@@ -986,19 +986,19 @@ static int8_t st25tb_tear_off_write_counter(uint8_t block_address, uint32_t targ
 /**
  * @brief Learn/store function implementation
  */
-static void run_learn_function(void) {
+static void st25tb_run_learn_function(void) {
     st25tb_data_t temp_tag_data; // Temporary buffer to read into
     memset(&temp_tag_data, 0, sizeof(temp_tag_data));
 
     if (st25tb_tag_read(&temp_tag_data)) {
         st25tb_tag_print(&temp_tag_data);
-        int slot_index = find_tag_by_uid(temp_tag_data.uid);
+        int slot_index = st25tb_find_tag_by_uid(temp_tag_data.uid);
 
         if (slot_index != -1) {
             Dbprintf("Tag with UID %llX already in Slot %d. Overwriting...",
                      temp_tag_data.uid, slot_index);
         } else {
-            slot_index = find_free_tag_slot();
+            slot_index = st25tb_find_free_tag_slot();
             if (slot_index == -1) {
                 DbpString("Collection full! Overwriting Slot 0.");
                 slot_index = 0; // Overwrite oldest/first slot if full
@@ -1016,7 +1016,7 @@ static void run_learn_function(void) {
         Dbprintf("Stored tag in Slot %d. (UID: %llX)", slot_index, temp_tag_data.uid);
 
         // Save collection to flash
-        if (save_tags_to_flash(g_stored_tags)) {
+        if (st25tb_save_tags_to_flash(g_stored_tags)) {
             DbpString("Collection saved to flash.");
         } else {
             DbpString(_RED_("Failed to save collection to flash!"));
@@ -1029,19 +1029,19 @@ static void run_learn_function(void) {
 /**
  * @brief Restore function implementation
  */
-static void run_restore_function(void) {
+static void st25tb_run_restore_function(void) {
     iso14b_card_select_t current_tag_info; // To get UID of tag in field
 
     if (st25tb_tag_get_basic_info(&current_tag_info)) {
         // Tag found in field
         uint64_t tag_uid = bytes_to_num_le(current_tag_info.uid, sizeof(uint64_t));
-        int slot = find_tag_by_uid(tag_uid);
+        int slot = st25tb_find_tag_by_uid(tag_uid);
 
         if (slot != -1) {
             Dbprintf("Found matching tag in Slot %d (UID: %llX). Restoring...", slot, tag_uid);
 
             current_state = STATE_BUSY; // Indicate busy during restore attempt
-            update_leds_mode(g_current_mode);
+            st25tb_update_leds_mode(g_current_mode);
 
             bool success = st25tb_tag_restore(&g_stored_tags[slot]);
 
@@ -1092,7 +1092,7 @@ void RunMod(void) {
 
     // Mount filesystem and load previous tags if available
     rdv40_spiffs_lazy_mount();
-    if (load_tags_from_flash(g_stored_tags)) {
+    if (st25tb_load_tags_from_flash(g_stored_tags)) {
         DbpString("Loaded previous tag collection from flash.");
         // Count valid entries loaded
         for (int i = 0; i < MAX_SAVED_TAGS; i++) {
@@ -1143,20 +1143,20 @@ void RunMod(void) {
             }
             mode_display_update = false;
         }
-        update_leds_mode(g_current_mode);
+        st25tb_update_leds_mode(g_current_mode);
 
         // Process according to current state
         if (current_state == STATE_BUSY) {
             // Run appropriate function based on mode
             if (g_current_mode == MODE_LEARN) {
-                run_learn_function();
+                st25tb_run_learn_function();
             } else { // MODE_RESTORE
-                run_restore_function();
+                st25tb_run_restore_function();
             }
         } else if (current_state == STATE_DONE) {
-            indicate_success();
+            st25tb_indicate_success();
         } else {
-            indicate_failure();
+            st25tb_indicate_failure();
         }
 
         // Loop delay

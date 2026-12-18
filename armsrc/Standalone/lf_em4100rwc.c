@@ -43,7 +43,9 @@
 #include "flashmem.h"
 #endif
 
+#undef MAX_IND
 #define MAX_IND 16 // 4 LEDs - 2^4 combinations
+#undef LF_CLOCK
 #define LF_CLOCK 64   // for 125kHz
 
 // em4100rwc_low & em4100rwc_high - array for storage IDs. Its length must be equal.
@@ -58,7 +60,7 @@ void ModInfo(void) {
     DbpString("  LF EM4100 read/write/clone mode");
 }
 
-static uint64_t rev_quads(uint64_t bits) {
+static uint64_t rwc_rev_quads(uint64_t bits) {
     uint64_t result = 0;
     for (int i = 0; i < 16; i++) {
         result += ((bits >> (60 - 4 * i)) & 0xf) << (4 * i);
@@ -66,7 +68,7 @@ static uint64_t rev_quads(uint64_t bits) {
     return result >> 24;
 }
 
-static void fill_buff(uint8_t bit) {
+static void rwc_fill_buff(uint8_t bit) {
     uint8_t *bba = BigBuf_get_addr();
     memset(bba + em4100rwc_buflen, bit, LF_CLOCK / 2);
     em4100rwc_buflen += (LF_CLOCK / 2);
@@ -74,7 +76,7 @@ static void fill_buff(uint8_t bit) {
     em4100rwc_buflen += (LF_CLOCK / 2);
 }
 
-static void construct_EM410x_emul(uint64_t id) {
+static void rwc_construct_em410x_emul(uint64_t id) {
 
     int i, j;
     int binary[4] = {0, 0, 0, 0};
@@ -82,27 +84,27 @@ static void construct_EM410x_emul(uint64_t id) {
     em4100rwc_buflen = 0;
 
     for (i = 0; i < 9; i++)
-        fill_buff(1);
+        rwc_fill_buff(1);
 
     for (i = 0; i < 10; i++) {
         for (j = 3; j >= 0; j--, id /= 2)
             binary[j] = id % 2;
 
         for (j = 0; j < 4; j++)
-            fill_buff(binary[j]);
+            rwc_fill_buff(binary[j]);
 
-        fill_buff(binary[0] ^ binary[1] ^ binary[2] ^ binary[3]);
+        rwc_fill_buff(binary[0] ^ binary[1] ^ binary[2] ^ binary[3]);
         for (j = 0; j < 4; j++)
             parity[j] ^= binary[j];
     }
 
     for (j = 0; j < 4; j++)
-        fill_buff(parity[j]);
+        rwc_fill_buff(parity[j]);
 
-    fill_buff(0);
+    rwc_fill_buff(0);
 }
 
-static void led_slot(int i) {
+static void rwc_led_slot(int i) {
     LEDsoff();
     if (em4100rwc_slots_count > 4) {
         LED(i % MAX_IND, 0); //binary indication, usefully for em4100rwc_slots_count > 4
@@ -111,7 +113,7 @@ static void led_slot(int i) {
     }
 }
 
-static void flash_leds(uint32_t speed, uint8_t times) {
+static void rwc_flash_leds(uint32_t speed, uint8_t times) {
     for (uint16_t i = 0; i < times * 2; i++) {
         LED_A_INV();
         LED_B_INV();
@@ -122,7 +124,7 @@ static void flash_leds(uint32_t speed, uint8_t times) {
 }
 
 #ifdef WITH_FLASH
-static void SaveIDtoFlash(int addr, uint64_t id) {
+static void rwc_save_id_to_flash(int addr, uint64_t id) {
     uint8_t bt[5];
     const char *filename = "emdump";
     rdv40_spiffs_mount();
@@ -149,7 +151,7 @@ void RunMod(void) {
     //      3 - write to T5555 tag
     uint8_t state = 0;
     em4100rwc_slots_count = ARRAYLEN(em4100rwc_low);
-    led_slot(selected);
+    rwc_led_slot(selected);
     for (;;) {
 
         WDT_HIT();
@@ -165,12 +167,12 @@ void RunMod(void) {
                 if (button_pressed == BUTTON_HOLD) {
                     // Long press - switch to simulate mode
                     SpinUp(100);
-                    led_slot(selected);
+                    rwc_led_slot(selected);
                     state = 2;
                 } else if (button_pressed == BUTTON_SINGLE_CLICK) {
                     // Click - switch to next slot
                     selected = (selected + 1) % em4100rwc_slots_count;
-                    led_slot(selected);
+                    rwc_led_slot(selected);
                 }
                 break;
             case 1:
@@ -178,14 +180,14 @@ void RunMod(void) {
                 if (button_pressed == BUTTON_HOLD) {
                     // Long press - switch to read mode
                     SpinUp(100);
-                    led_slot(selected);
+                    rwc_led_slot(selected);
                     state = 3;
                 } else if (button_pressed == BUTTON_SINGLE_CLICK) {
                     // Click - exit to select mode
                     lf_em410x_watch(1, &em4100rwc_high[selected], &em4100rwc_low[selected], true);
-                    flash_leds(100, 5);
+                    rwc_flash_leds(100, 5);
 #ifdef WITH_FLASH
-                    SaveIDtoFlash(selected, em4100rwc_low[selected]);
+                    rwc_save_id_to_flash(selected, em4100rwc_low[selected]);
 #endif
                     state = 0;
                 }
@@ -195,17 +197,17 @@ void RunMod(void) {
                 if (button_pressed == BUTTON_HOLD) {
                     // Long press - switch to read mode
                     SpinDown(100);
-                    led_slot(selected);
+                    rwc_led_slot(selected);
                     state = 1;
                 } else if (button_pressed == BUTTON_SINGLE_CLICK) {
                     // Click - start simulating. Click again to exit from simulate mode
-                    led_slot(selected);
+                    rwc_led_slot(selected);
 
-                    construct_EM410x_emul(rev_quads(em4100rwc_low[selected]));
-                    flash_leds(100, 5);
+                    rwc_construct_em410x_emul(rwc_rev_quads(em4100rwc_low[selected]));
+                    rwc_flash_leds(100, 5);
 
                     SimulateTagLowFrequency(em4100rwc_buflen, 0, true);
-                    led_slot(selected);
+                    rwc_led_slot(selected);
                     state = 0; // Switch to select mode
                 }
                 break;
@@ -214,7 +216,7 @@ void RunMod(void) {
                 if (button_pressed == BUTTON_HOLD) {
                     // Long press - switch to select mode
                     SpinDown(100);
-                    led_slot(selected);
+                    rwc_led_slot(selected);
                     state = 0;
                 } else if (button_pressed == BUTTON_SINGLE_CLICK) {
                     // Click - write ID to tag
@@ -224,7 +226,7 @@ void RunMod(void) {
                                          , (uint32_t)(em4100rwc_low[selected] & 0xffffffff)
                                          , true
                                         );
-                    led_slot(selected);
+                    rwc_led_slot(selected);
                     state = 0; // Switch to select mode
                 }
                 break;

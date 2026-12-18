@@ -30,7 +30,9 @@
 #include "iso15693.h"
 #include "iso15.h"
 
+#undef STATE_READ
 #define STATE_READ 0
+#undef STATE_EMUL
 #define STATE_EMUL 1
 
 void ModInfo(void) {

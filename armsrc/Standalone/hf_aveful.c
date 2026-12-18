@@ -44,12 +44,17 @@
 #include "mifareutil.h"
 #include "iso14443a.h"
 
+#undef SAK
 #define SAK 0x00
+#undef ATQA0
 #define ATQA0 0x44
+#undef ATQA1
 #define ATQA1 0x00
 
 #define STATE_SEARCH 0
+#undef STATE_READ
 #define STATE_READ 1
+#undef STATE_EMUL
 #define STATE_EMUL 2
 
 // Taken from cmdhfmfu.c, increased by 01h to be 1 indexed
@@ -66,7 +71,7 @@ typedef struct {
     uint8_t uidlen;
     uint8_t atqa[2];
     uint8_t sak;
-} PACKED card_clone_t;
+} PACKED aveful_card_clone_t;
 
 static uint16_t get_ev1_version(iso14a_card_select_t card, uint8_t *version, uint16_t version_len) {
     return mifare_sendcmd(MIFARE_ULEV1_VERSION, NULL, 0, version, version_len, NULL, NULL);

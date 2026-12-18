@@ -25,6 +25,7 @@
 #include "dbprint.h"
 #include "ticks_apis.h"
 
+#undef OPTS
 #define OPTS 2
 
 void ModInfo(void) {
@@ -47,7 +48,9 @@ void RunMod(void) {
     uint32_t high[OPTS], low[OPTS];
     int selected = 0;
 
+#undef STATE_READ
 #define STATE_READ 0
+#undef STATE_SIM
 #define STATE_SIM 1
 #define STATE_CLONE 2
 

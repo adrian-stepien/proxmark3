@@ -41,6 +41,7 @@
 #include "rtttl.h"
 #include "cmdbwm.h"
 #include "cmdhwcep.h"
+#include "cmdpm5modes.h"
 #include "cmdfpga.h"
 
 // How long to wait for the device to answer a single command line.
@@ -1094,6 +1095,7 @@ static command_t Pm5CommandTable[] = {
     {"-------------", CmdHelpPm5,    AlwaysAvailable, "------------------------ " _CYAN_("Addon") " ------------------------"},
     {"cep",           CmdCep,        IfCep,           "{ CEP (Type-C Extended Port) commands... }"},
     {"icsd",          CmdPm5Icsd,    IfPm5,           "{ ICSD (USB host CDC) commands... }"},
+    {"modes",         CmdPm5Modes,   IfPm5,           "{ standalone multi-mode launcher: list/favs/slots/start }"},
     {"-------------", CmdHelpPm5,    AlwaysAvailable, "------------------- " _CYAN_("Battery module") " --------------------"},
     {"bwm",           CmdBwm,        IfBwm,           "{ BWM (battery/wireless module) commands... }"},
     {NULL, NULL, NULL, NULL}

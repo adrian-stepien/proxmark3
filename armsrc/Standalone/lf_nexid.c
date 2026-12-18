@@ -68,7 +68,7 @@
 #define LF_NEXCOLLECT_LOGFILE "lf_nexcollect.log"
 
 
-static void DownloadLogInstructions(void) {
+static void nexid_download_log_instructions(void) {
     Dbprintf("");
     Dbprintf("[=] To get the logfile from flash and display it:");
     Dbprintf("[=] " _YELLOW_("1.") " mem spiffs dump -s "LF_NEXCOLLECT_LOGFILE" -d "LF_NEXCOLLECT_LOGFILE);
@@ -267,6 +267,6 @@ void RunMod(void) {
     LED_C_OFF();
 
     LEDsoff();
-    DownloadLogInstructions();
+    nexid_download_log_instructions();
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
 }

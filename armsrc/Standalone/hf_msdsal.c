@@ -64,71 +64,71 @@ void ModInfo(void) {
 */
 
 // Default GET PROCESSING
-static uint8_t ppdol [255] = {0x80, 0xA8, 0x00, 0x00, 0x02, 0x83, 0x00};
+static uint8_t msdsal_ppdol [255] = {0x80, 0xA8, 0x00, 0x00, 0x02, 0x83, 0x00};
 
 // Generate GET PROCESSING
-static uint8_t treatPDOL(const uint8_t *apdu) {
+static uint8_t msdsal_treat_pdol(const uint8_t *apdu) {
 
     uint8_t plen = 7;
 
     // PDOL Format: 80 A8 00 00 + (PDOL Length+2) + 83 + PDOL Length + PDOL + 00
     for (uint8_t i = 1; i <= apdu[0]; i++) {          // Magic stuff, the generation order is important
         if (apdu[i] == 0x9F && apdu[i + 1] == 0x66) {   // Terminal Transaction Qualifiers
-            ppdol[plen] = 0xF6;
-            ppdol[plen + 1] = 0x20;
-            ppdol[plen + 2] = 0xC0;
-            ppdol[plen + 3] = 0x00;
+            msdsal_ppdol[plen] = 0xF6;
+            msdsal_ppdol[plen + 1] = 0x20;
+            msdsal_ppdol[plen + 2] = 0xC0;
+            msdsal_ppdol[plen + 3] = 0x00;
             plen += 4;
             i += 2;
         } else if (apdu[i] == 0x9F && apdu[i + 1] == 0x1A) { // Terminal Country Code
-            ppdol[plen] = 0x9F;
-            ppdol[plen + 1] = 0x1A;
+            msdsal_ppdol[plen] = 0x9F;
+            msdsal_ppdol[plen + 1] = 0x1A;
             plen += 2;
             i += 2;
         } else if (apdu[i] == 0x5F && apdu[i + 1] == 0x2A) { // Transaction Currency Code
-            ppdol[plen] = 0x5F;
-            ppdol[plen + 1] = 0x2A;
+            msdsal_ppdol[plen] = 0x5F;
+            msdsal_ppdol[plen + 1] = 0x2A;
             plen += 2;
             i += 2;
         } else if (apdu[i] == 0x9A) {                   // Transaction Date
-            ppdol[plen] = 0x9A;
-            ppdol[plen + 1] = 0x9A;
-            ppdol[plen + 2] = 0x9A;
+            msdsal_ppdol[plen] = 0x9A;
+            msdsal_ppdol[plen + 1] = 0x9A;
+            msdsal_ppdol[plen + 2] = 0x9A;
             plen += 3;
             i += 1;
         } else if (apdu[i] == 0x95) {                   // Terminal Verification Results
-            ppdol[plen] = 0x95;
-            ppdol[plen + 1] = 0x95;
-            ppdol[plen + 2] = 0x95;
-            ppdol[plen + 3] = 0x95;
-            ppdol[plen + 4] = 0x95;
+            msdsal_ppdol[plen] = 0x95;
+            msdsal_ppdol[plen + 1] = 0x95;
+            msdsal_ppdol[plen + 2] = 0x95;
+            msdsal_ppdol[plen + 3] = 0x95;
+            msdsal_ppdol[plen + 4] = 0x95;
             plen += 5;
             i += 1;
         } else if (apdu[i] == 0x9C) {                   // Transaction Type
-            ppdol[plen] = 0x9C;
+            msdsal_ppdol[plen] = 0x9C;
             plen += 1;
             i += 1;
         } else if (apdu[i] == 0x9F && apdu[i + 1] == 0x37) { // Unpredictable Number
-            ppdol[plen] = 0x9F;
-            ppdol[plen + 1] = 0x37;
-            ppdol[plen + 2] = 0x9F;
-            ppdol[plen + 3] = 0x37;
+            msdsal_ppdol[plen] = 0x9F;
+            msdsal_ppdol[plen + 1] = 0x37;
+            msdsal_ppdol[plen + 2] = 0x9F;
+            msdsal_ppdol[plen + 3] = 0x37;
             plen += 4;
             i += 2;
         } else {                                        // To the others, add "0" to complete the format depending on its range
             uint8_t u = apdu[i + 2];
             while (u > 0) {
-                ppdol[plen] = 0;
+                msdsal_ppdol[plen] = 0;
                 plen += 1;
                 u--;
             }
             i += 2;
         }
     }
-    ppdol[4] = (plen + 2) - 7;                        // Length of PDOL + 2
-    ppdol[6] = plen - 7;                              // Real length
+    msdsal_ppdol[4] = (plen + 2) - 7;                        // Length of PDOL + 2
+    msdsal_ppdol[6] = plen - 7;                              // Real length
     plen++;                                           // +1 because the last 0
-    ppdol[plen] = 0x00;                               // Add the last 0 to the challenge
+    msdsal_ppdol[plen] = 0x00;                               // Add the last 0 to the challenge
     return plen;
 }
 
@@ -233,7 +233,9 @@ void RunMod(void) {
 
     // Allocate 512 bytes for the dynamic modulation, created when the reader queries for it
     // Such a response is less time critical, so we can prepare them on the fly
+#undef DYNAMIC_RESPONSE_BUFFER_SIZE
 #define DYNAMIC_RESPONSE_BUFFER_SIZE 64
+#undef DYNAMIC_MODULATION_BUFFER_SIZE
 #define DYNAMIC_MODULATION_BUFFER_SIZE 512
 
     uint8_t dynamic_response_buffer[DYNAMIC_RESPONSE_BUFFER_SIZE] = {0};
@@ -250,7 +252,9 @@ void RunMod(void) {
     };
 
 // States for standalone
+#undef STATE_READ
 #define STATE_READ 0
+#undef STATE_EMU
 #define STATE_EMU  1
 
     uint8_t state = STATE_READ;
@@ -332,8 +336,8 @@ void RunMod(void) {
                                     }
 
                                     // generate a challenge
-                                    plen = treatPDOL(pdol);
-                                    apdus[2] = ppdol;
+                                    plen = msdsal_treat_pdol(pdol);
+                                    apdus[2] = msdsal_ppdol;
                                     apduslen[2] = plen;
                                     existpdol = true;
                                 }
@@ -350,7 +354,7 @@ void RunMod(void) {
 
                         if (i == 1) {
                             DbpString("[ "_GREEN_("Challenge generated") " ]");
-                            Dbhexdump(plen, existpdol ? ppdol : processing, false);
+                            Dbhexdump(plen, existpdol ? msdsal_ppdol : processing, false);
                         }
                     } else {
                         DbpString(_RED_("Error reading the card"));

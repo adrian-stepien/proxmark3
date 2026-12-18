@@ -53,7 +53,7 @@
 */
 
 #ifdef WITH_FLASH
-static void DownloadLogInstructions(void) {
+static void legic_download_log_instructions(void) {
     Dbprintf("");
     Dbprintf("[=] List all dumps from flash:");
     Dbprintf("[=]   " _YELLOW_("-") " mem spiffs tree");
@@ -180,7 +180,7 @@ void RunMod(void) {
 
     LEDsoff();
 #ifdef WITH_FLASH
-    DownloadLogInstructions();
+    legic_download_log_instructions();
 #endif
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
 }

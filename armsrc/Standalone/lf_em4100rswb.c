@@ -62,7 +62,9 @@
 #include "flashmem.h"
 #endif
 
+#undef LF_CLOCK
 #define LF_CLOCK 64 // for 125kHz
+#undef LF_RWSB_T55XX_TYPE
 #define LF_RWSB_T55XX_TYPE 1 // Tag type: 0 - T5555, 1-T55x7, 2-EM4x05
 
 #define LF_RWSB_UNKNOWN_RESULT 0
@@ -91,7 +93,7 @@ void ModInfo(void) {
     DbpString("  LF EM4100 read/sim/write/brute mode");
 }
 
-static uint64_t rev_quads(uint64_t bits) {
+static uint64_t rswb_rev_quads(uint64_t bits) {
     uint64_t result = 0;
     for (int i = 0; i < 16; i++) {
         result += ((bits >> (60 - 4 * i)) & 0xf) << (4 * i);
@@ -99,7 +101,7 @@ static uint64_t rev_quads(uint64_t bits) {
     return result >> 24;
 }
 
-static void fill_buff(uint8_t bit) {
+static void rswb_fill_buff(uint8_t bit) {
     uint8_t *bba = BigBuf_get_addr();
     memset(bba + em4100rswb_buflen, bit, LF_CLOCK / 2);
     em4100rswb_buflen += (LF_CLOCK / 2);
@@ -107,34 +109,34 @@ static void fill_buff(uint8_t bit) {
     em4100rswb_buflen += (LF_CLOCK / 2);
 }
 
-static void construct_EM410x_emul(uint64_t id) {
+static void rswb_construct_em410x_emul(uint64_t id) {
     int i, j;
     int binary[4] = {0, 0, 0, 0};
     int parity[4] = {0, 0, 0, 0};
     em4100rswb_buflen = 0;
 
     for (i = 0; i < 9; i++)
-        fill_buff(1);
+        rswb_fill_buff(1);
 
     for (i = 0; i < 10; i++) {
         for (j = 3; j >= 0; j--, id /= 2)
             binary[j] = id % 2;
 
         for (j = 0; j < 4; j++)
-            fill_buff(binary[j]);
+            rswb_fill_buff(binary[j]);
 
-        fill_buff(binary[0] ^ binary[1] ^ binary[2] ^ binary[3]);
+        rswb_fill_buff(binary[0] ^ binary[1] ^ binary[2] ^ binary[3]);
         for (j = 0; j < 4; j++)
             parity[j] ^= binary[j];
     }
 
     for (j = 0; j < 4; j++)
-        fill_buff(parity[j]);
+        rswb_fill_buff(parity[j]);
 
-    fill_buff(0);
+    rswb_fill_buff(0);
 }
 
-static void LED_Update(int mode, int slot) {
+static void rswb_led_update(int mode, int slot) {
     LEDsoff();
     switch (mode) {
         case 0:
@@ -166,7 +168,7 @@ static void LED_Update(int mode, int slot) {
     }
 }
 
-static void FlashLEDs(uint32_t speed, uint8_t times) {
+static void rswb_flash_leds(uint32_t speed, uint8_t times) {
     for (int i = 0; i < times * 2; i++) {
         LED_A_INV();
         LED_B_INV();
@@ -177,7 +179,7 @@ static void FlashLEDs(uint32_t speed, uint8_t times) {
 }
 
 #ifdef WITH_FLASH
-static void SaveIDtoFlash(int addr, uint64_t id) {
+static void rswb_save_id_to_flash(int addr, uint64_t id) {
     uint8_t bt[5];
     char *filename = "emdump";
     rdv40_spiffs_mount();
@@ -192,7 +194,7 @@ static void SaveIDtoFlash(int addr, uint64_t id) {
 }
 #endif
 
-static uint64_t PackEmID(uint64_t original, int newCardNum) {
+static uint64_t rswb_pack_em_id(uint64_t original, int newCardNum) {
     uint64_t buf = original;
     //clear pairity bits
     buf &= ~(1 << 0);
@@ -211,14 +213,14 @@ static uint64_t PackEmID(uint64_t original, int newCardNum) {
     return buf;
 }
 
-static void PrintFcAndCardNum(uint64_t lowData) {
+static void rswb_print_fc_and_card_num(uint64_t lowData) {
     // Calculate Facility Code and Card Number from high and low
     uint32_t fc = (lowData >> 17) & 0xFF;
     uint32_t cardnum = (lowData >> 1) & 0xFFFF;
     Dbprintf("[=] READ TAG ID: %"PRIx64" - FC: %u - Card: %u", lowData, fc, cardnum);
 }
 
-static int BruteEMTag(uint64_t originalCard, int slot) {
+static int rswb_brute_em_tag(uint64_t originalCard, int slot) {
     int speed_count = 4;
 
     int direction = 1;
@@ -233,9 +235,9 @@ static int BruteEMTag(uint64_t originalCard, int slot) {
         if (data_available()) break;
 
         cardnum = cardnum + direction;
-        uint64_t currentCard = PackEmID(originalCard, cardnum);
+        uint64_t currentCard = rswb_pack_em_id(originalCard, cardnum);
         Dbprintf("[=] >>  Simulating card id %"PRIx64" <<", currentCard);
-        construct_EM410x_emul(rev_quads(currentCard));
+        rswb_construct_em410x_emul(rswb_rev_quads(currentCard));
         SimulateTagLowFrequencyEx(em4100rswb_buflen, 0, 1, em4100rswb_bruteforceSpeed[em4100rswb_bruteforceSpeedCurrent] * 10000);
 
         int button_pressed = BUTTON_CLICKED(1000);
@@ -243,26 +245,26 @@ static int BruteEMTag(uint64_t originalCard, int slot) {
             Dbprintf("[=] >>  Exit bruteforce mode without saving. <<");
             return LF_RWSB_BRUTE_STOPED;
         } else if (button_pressed == BUTTON_DOUBLE_CLICK) {
-            FlashLEDs(100, 10);
+            rswb_flash_leds(100, 10);
             Dbprintf("[=] >>  Saving bruteforced card to current slot  <<");
             em4100rswb_low[slot] = currentCard;
 #ifdef WITH_FLASH
-            SaveIDtoFlash(slot, em4100rswb_low[slot]);
+            rswb_save_id_to_flash(slot, em4100rswb_low[slot]);
 #endif
             return LF_RWSB_BRUTE_SAVED;
         } else if (button_pressed == BUTTON_HOLD) {
-            FlashLEDs(100, 1);
+            rswb_flash_leds(100, 1);
             WAIT_BUTTON_RELEASED();
             em4100rswb_bruteforceSpeedCurrent = (em4100rswb_bruteforceSpeedCurrent + 1) % speed_count;
-            FlashLEDs(100, em4100rswb_bruteforceSpeedCurrent + 1);
+            rswb_flash_leds(100, em4100rswb_bruteforceSpeedCurrent + 1);
             Dbprintf("[=] >>  Setting speed to %d (%d) <<", em4100rswb_bruteforceSpeedCurrent, em4100rswb_bruteforceSpeed[em4100rswb_bruteforceSpeedCurrent]);
         }
     }
     return LF_RWSB_BRUTE_STOPED;
 }
 
-static int ExecuteMode(int mode, int slot) {
-    LED_Update(mode, slot);
+static int rswb_execute_mode(int mode, int slot) {
+    rswb_led_update(mode, slot);
     WDT_HIT();
 
     switch (mode) {
@@ -270,17 +272,17 @@ static int ExecuteMode(int mode, int slot) {
         case LF_RWSB_MODE_READ:
             Dbprintf("[=] >>  Read mode started  <<");
             lf_em410x_watch(1, &em4100rswb_high[slot], &em4100rswb_low[slot], true);
-            LED_Update(mode, slot);
+            rswb_led_update(mode, slot);
             Dbprintf("[=] >>  Tag found. Saving. <<");
-            FlashLEDs(100, 5);
-            PrintFcAndCardNum(em4100rswb_low[slot]);
+            rswb_flash_leds(100, 5);
+            rswb_print_fc_and_card_num(em4100rswb_low[slot]);
 #ifdef WITH_FLASH
-            SaveIDtoFlash(slot, em4100rswb_low[slot]);
+            rswb_save_id_to_flash(slot, em4100rswb_low[slot]);
 #endif
             return LF_RWSB_UNKNOWN_RESULT;
         case LF_RWSB_MODE_SIM:
             Dbprintf("[=] >>  Sim mode started  <<");
-            construct_EM410x_emul(rev_quads(em4100rswb_low[slot]));
+            rswb_construct_em410x_emul(rswb_rev_quads(em4100rswb_low[slot]));
             SimulateTagLowFrequency(em4100rswb_buflen, 0, true);
             return LF_RWSB_UNKNOWN_RESULT;
         case LF_RWSB_MODE_WRITE:
@@ -294,25 +296,25 @@ static int ExecuteMode(int mode, int slot) {
             return LF_RWSB_UNKNOWN_RESULT;
         case LF_RWSB_MODE_BRUTE:
             Dbprintf("[=] >>  Bruteforce mode started  <<");
-            return BruteEMTag(em4100rswb_low[slot], slot);
+            return rswb_brute_em_tag(em4100rswb_low[slot], slot);
     }
     return LF_RWSB_UNKNOWN_RESULT;
 }
 
-static int SwitchMode(int mode, int slot) {
+static int rswb_switch_mode(int mode, int slot) {
     WDT_HIT();
-    ExecuteMode(mode, slot);
+    rswb_execute_mode(mode, slot);
 
     if (mode == LF_RWSB_MODE_READ) {
         //After read mode we need to switch to sim mode automatically
         Dbprintf("[=] >>  automatically switch to sim mode after read  <<");
 
-        return SwitchMode(LF_RWSB_MODE_SIM, slot);
+        return rswb_switch_mode(LF_RWSB_MODE_SIM, slot);
     } else if (mode == LF_RWSB_MODE_BRUTE) {
         //We have already have a click inside brute mode. Lets switch next mode
         Dbprintf("[=] >>  automatically switch to read mode after brute  <<");
 
-        return SwitchMode(LF_RWSB_MODE_READ, slot);
+        return rswb_switch_mode(LF_RWSB_MODE_READ, slot);
     }
     return mode;
 }
@@ -326,14 +328,14 @@ void RunMod() {
 
     int mode = 0;
     int slot = 0;
-    mode = SwitchMode(mode, slot);
+    mode = rswb_switch_mode(mode, slot);
 
     for (;;) {
         WDT_HIT();
         if (data_available()) break;
 
         int button_pressed = BUTTON_CLICKED(1000);
-        LED_Update(mode, slot);
+        rswb_led_update(mode, slot);
 
         //press button - switch mode
         //hold button - switch slot
@@ -342,7 +344,7 @@ void RunMod() {
             mode = (mode + 1) % mode_count;
             SpinDown(100);
 
-            mode = SwitchMode(mode, slot);
+            mode = rswb_switch_mode(mode, slot);
         } else if (button_pressed == BUTTON_HOLD) {
             Dbprintf("[=] >>  Button hold  <<");
             slot = (slot + 1) % slots_count;
@@ -351,7 +353,7 @@ void RunMod() {
 
             //automatically switch to SIM mode on slot selection
             mode = LF_RWSB_MODE_SIM;
-            mode = SwitchMode(mode, slot);
+            mode = rswb_switch_mode(mode, slot);
         }
     }
 }

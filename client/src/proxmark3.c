@@ -664,7 +664,7 @@ check_script:
                 }
                 // process cmd
                 g_pendingPrompt = false;
-                mainret = CommandReceived(cmd);
+                mainret = CommandReceivedEx(cmd, fromInteractive && !current_cmdscriptfile());
 
                 // exit or quit
                 if (mainret == PM3_EFATAL) {

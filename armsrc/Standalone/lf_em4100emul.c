@@ -30,7 +30,9 @@
 #include "BigBuf.h"
 #include "commonutil.h"
 
+#undef MAX_IND
 #define MAX_IND 16 // 4 LEDs - 2^4 combinations
+#undef LF_CLOCK
 #define LF_CLOCK 64 // for 125kHz
 
 // Predefined IDs must be stored in em4100emul_low[].
@@ -58,7 +60,7 @@ static void em4100emul_fill_buff(uint8_t bit) {
     em4100emul_buflen += (LF_CLOCK / 2);
 }
 
-static void em4100emul_construct_EM410x_emul(uint64_t id) {
+static void em4100emul_construct_em410x_emul(uint64_t id) {
 
     int i, j;
     int binary[4] = {0, 0, 0, 0};
@@ -86,7 +88,7 @@ static void em4100emul_construct_EM410x_emul(uint64_t id) {
     em4100emul_fill_buff(0);
 }
 
-static void LED_Slot(int i) {
+static void em4100emul_led_slot(int i) {
     LEDsoff();
     if (em4100emul_slots_count > 4) {
         LED(i % MAX_IND, 0); //binary indication for em4100emul_slots_count > 4
@@ -108,9 +110,9 @@ void RunMod(void) {
 
         SpinDelay(100);
         SpinUp(100);
-        LED_Slot(selected);
+        em4100emul_led_slot(selected);
         Dbprintf("Emulating 0x%010llX", em4100emul_low[selected]);
-        em4100emul_construct_EM410x_emul(em4100emul_rev_quads(em4100emul_low[selected]));
+        em4100emul_construct_em410x_emul(em4100emul_rev_quads(em4100emul_low[selected]));
         SimulateTagLowFrequency(em4100emul_buflen, 0, true);
 
         //Exit! Button hold break

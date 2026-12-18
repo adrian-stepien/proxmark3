@@ -78,7 +78,7 @@
 
 #define HF_14ASNIFF_LOGFILE "hf_14asniff.trace"
 
-static void DownloadTraceInstructions(void) {
+static void hf_14asniff_download_trace_instructions(void) {
     Dbprintf("");
     Dbprintf("To get the trace from flash and display it:");
     Dbprintf("1. mem spiffs dump -s "HF_14ASNIFF_LOGFILE" -d hf_14asniff.trace");
@@ -88,7 +88,7 @@ static void DownloadTraceInstructions(void) {
 
 void ModInfo(void) {
     DbpString(" HF 14A SNIFF,  a ISO14443a sniffer with storing in flashmem");
-    DownloadTraceInstructions();
+    hf_14asniff_download_trace_instructions();
 }
 
 void RunMod(void) {
@@ -139,7 +139,7 @@ void RunMod(void) {
     Dbprintf("-=[ exit ]=-");
     LEDsoff();
 #ifdef WITH_FLASH
-    DownloadTraceInstructions();
+    hf_14asniff_download_trace_instructions();
 #endif
 
 }
