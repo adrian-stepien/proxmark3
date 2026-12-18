@@ -110,11 +110,9 @@ You've completed your first full flashing!  Now go do amazing things!
 
 ## BWM Button Operations
 
-* Power on: Briefly pressing the button will wake the Proxmark5.
-  * The RGB will turn green.
-* Power off: Press and hold the button.
-  * The LEDs will start running.
-  * Releasing the button will power off the Proxmark5.
+* **Tap** to wake the PM5 on battery.
+* **Double-click** while idle to power off.
+* **Hold for one second** and release to enter [standalone mode](#standalone-modes).
 
 ## DFU Install
 
@@ -172,40 +170,59 @@ You have several options:
 
 ## Standalone Modes
 
-The button launcher requires PM5 firmware built with `STANDALONE=PM5MULTI`.
-A build with one compiled standalone mode uses that mode's own controls and has no favourites menu.
-
-At the client prompt, run `pm5 modes slots`. Use Up and Down to choose a layout, Enter to save or Esc to cancel.
-The PM5 remembers the layout and uses it the next time you hold the button for one second.
-
-| Layout | Button behaviour | LEDs |
-| --- | --- | --- |
-| 1 · Single | Release the button to run slot 1. Exiting returns to idle. | The selected mode controls the LEDs. An empty slot flashes A and returns to idle. |
-| 4 · Classic (default) | Tap to cycle, hold to select. | One light per slot, starting at D and moving towards A. |
-| 15 · Extended | Tap to cycle, hold to select. | A, B, C and D represent 8, 4, 2 and 1. For example, B and D together indicate slot 5. |
-
-Classic and Extended start on **Back** with the four slot LEDs off. Hold on Back to leave.
-Returning from a mode brings you back to its slot. Changing the layout hides or reveals slots and preserves all 15 assignments.
+With `STANDALONE=PM5MULTI`, the PM5 keeps all 15 favourites when you switch layouts. The client and [Flipper](./PM5-FLIPPER-USAGE.md#standalone-modes) share this list. Reopen either menu to refresh it.
 
 ### Editing favourites
 
-At the client prompt, `pm5 modes favs` opens the slot list. Use **Up** and **Down** to highlight a slot and **Enter** to edit it. To go straight to slot 2, use `pm5 modes favs -s 2`.
+Type `pm5 modes favs` at the client prompt. Use **↑ / ↓** to move.
 
-- Choose a mode and press **Enter** to save, or press **0** then **Enter** to clear the slot. The editor returns to the slot you just edited.
-- Press **Left** to go back without saving. **Esc** or **Q** exits the editor and keeps earlier saves.
-- Press **S** in the slot list to change the layout. **Enter** applies it and **Esc** returns to the list without changing it.
+| Slot list and layout | Clearing slot 3 |
+| :---: | :---: |
+| ![Slot 3 selected in the client](../../img/pm5/client-standalone-slots.png)<br>![S opens the layout menu with 15 highlighted and 4 still active](../../img/pm5/client-standalone-layout.png) | ![Pressing 0 highlights (empty) while the current assignment remains visible](../../img/pm5/client-standalone-empty.png) |
 
-In scripts and one-shot commands, `pm5 modes favs` prints the active slots. Use `pm5 modes favs --interactive` to open the editor when running a one-shot command in a terminal.
+| From | Keys |
+| --- | --- |
+| Slot list | Press **Enter** or **→** to edit. You can also type the slot number (**01–15** in Extended). |
+| Mode list | **Enter** saves. **0** then **Enter** clears the slot. **←** goes back without saving. |
+| Layout | Press **S** in the slot list. Choose **1**, **4** or **15**. **Enter** applies, **Esc** cancels. |
+
+**Esc** or **Q** exits either list and keeps earlier saves.
+
+<details>
+<summary>Client shortcuts and scripts</summary>
 
 | Command | Effect |
 | --- | --- |
-| `pm5 modes slots -n 15` | Switch to Extended. |
-| `pm5 modes favs -s 2 -m <id>` | Set slot 2 to a mode ID from `pm5 modes list`. |
-| `pm5 modes favs -s 2 --clear` | Clear slot 2. |
+| `pm5 modes favs -s 3` | Edit slot 3 directly at the prompt. |
+| `pm5 modes slots` | Open the layout menu at the prompt. |
+| `pm5 modes slots -n 15` | Switch to Extended. Use 1 or 4 for the other layouts. |
+| `pm5 modes list` | Show the mode IDs installed on this PM5. |
+| `pm5 modes favs -s 3 -m <id>` | Assign an installed mode to slot 3. |
+| `pm5 modes favs -s 3 --clear` | Clear slot 3. |
 
-The Flipper app offers the same layouts under **Hardware → Standalone Modes**.
-From slot 1, press Up then OK to open setup. Reopen the page to see changes made by the client.
-Older PM5MULTI firmware keeps its original four slots and requires an update to change the count.
+In scripts or with `-c`, `pm5 modes favs` prints the active slots. Use `pm5 modes favs --interactive` to open the editor from a terminal with `-c`.
+
+</details>
+
+### PM5 button and LEDs
+
+Hold the PM5 button for **one second**, then release.
+
+| Layout | Button and slot LEDs |
+| --- | --- |
+| **1 · Single** | Slot 1 starts without a menu. The mode controls its own LEDs and exits to idle. |
+| **4 · Classic** (default) | One LED per slot. **1 = D**, **2 = C**, **3 = B**, **4 = A**. |
+| **15 · Extended** | Add the lit LEDs. **A = 8**, **B = 4**, **C = 2**, **D = 1**. For example, **B + D = slot 5**. |
+
+In Classic and Extended, **tap** to cycle through **Back → 1 → 2 → … → Back**. **Hold for one second** and release to select. Hold on **Back** (A–D off) to leave. An empty or unavailable slot flashes **A**.
+
+| Antenna RGB LED | Meaning |
+| --- | --- |
+| **Blue** | Button menu open. After a mode exits, the menu returns to the same slot. |
+| **Red** | Running a mode from the button menu, client or Flipper. |
+| **Dim green / off** | With BWM, the idle LED is dim green on battery and off on USB. |
+
+Single-mode firmware has no favourites menu. Older PM5MULTI builds have four fixed slots.
 
 ## Links to Further Reading
 
