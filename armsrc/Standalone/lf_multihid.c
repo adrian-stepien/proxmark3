@@ -33,9 +33,10 @@
 #include "lfops.h"
 #include "commonutil.h"    // ARRAYLEN
 
+#undef MAX_IND
 #define MAX_IND 4
 
-void LED_Slot(int i);
+static void multihid_led_slot(int i);
 
 static uint64_t hid26_predefined_raw[] = {0x2004ec2e87, 0x2004421807, 0x20064312d6, 0x2006ec0c86};
 static uint8_t hid26_slots_count;
@@ -44,7 +45,7 @@ void ModInfo(void) {
     DbpString("LF HID 26 Bit (H10301) multi simulator - aka MultiHID (Shain Lakin)");
 }
 
-void LED_Slot(int i) {
+static void multihid_led_slot(int i) {
     LEDsoff();
     if (hid26_slots_count > 4) {
         LED(i % MAX_IND, 0);
@@ -69,7 +70,7 @@ void RunMod(void) {
 
         SpinDelay(100);
         SpinUp(100);
-        LED_Slot(selected);
+        multihid_led_slot(selected);
         uint64_t raw_data = hid26_predefined_raw[selected];
         CmdHIDsimTAG(0, raw_data >> 32, raw_data & 0xFFFFFFFF, 0, false);
         selected = (selected + 1) % hid26_slots_count;

@@ -4,8 +4,7 @@ The **CEP (Type-C Extended Port)** is the side USB-C port on the PM5 — the one
 **not** used for flashing/DFU. It lets a Flipper Zero, running the
 [Proxmark5_FlipperZero_FAP](https://github.com/RfidResearchGroup/Proxmark5_FlipperZero_FAP)
 app, talk to the PM5 over a one-shot UART handshake followed by standard PM3
-NG command/response frames carried over SPI. Everything below is **PM5-only**
-and is compiled in by default when building for PM5.
+NG command/response frames carried over SPI. PM5 firmware includes CEP by default.
 
 ## Contents
 
@@ -13,6 +12,7 @@ and is compiled in by default when building for PM5.
 - [Physical hookup](#physical-hookup)
 - [Installing the app](#installing-the-app)
 - [What works today](#what-works-today)
+- [Standalone Modes](#standalone-modes)
 - [What doesn't (yet)](#what-doesnt-yet)
 - [Status / debugging](#status--debugging)
 - [Notes](#notes)
@@ -52,7 +52,7 @@ with [uFBT](https://pypi.org/project/ufbt/): connect the Flipper over USB and
 run `ufbt launch` in the repo. It then appears under Apps → RFID → Proxmark5.
 
 RF functions need the PM5 FPGA image loaded first (see
-[Getting Started](./Getting_Started_With_PM5.md#Flash-The-FPGA)).
+[Getting Started](./Getting_Started_With_PM5.md#flash-the-fullimage-fpga-and-bwm)).
 
 ---
 
@@ -76,6 +76,19 @@ On the PM5 side, any standard command works over CEP as over USB, including
 `hf`/`lf` once the FPGA image is loaded. `CMD_CEP_STATUS` returns a compact
 binary snapshot (CEP link state, BWM battery, firmware version) for the
 app's Hardware Status page.
+
+## Standalone Modes
+
+Open **Hardware → Standalone Modes**. The PM5 needs `STANDALONE=PM5MULTI`. Reopen this page after editing favourites in the [client](./Getting_Started_With_PM5.md#editing-favourites).
+
+| ↑ / ↓ select a slot | Tap Left to assign | Hold Left for Setup |
+| :---: | :---: | :---: |
+| ![Slot 3 selected](../../img/pm5/fap-standalone-slots.png) | ![Assign slot 3 with its current mode highlighted](../../img/pm5/fap-standalone-assign.png) | ![Button layout with 15 slots highlighted](../../img/pm5/fap-standalone-layout.png) |
+
+- In **Assign**, press **OK** to save. To clear a slot, choose **(empty)** on page 1 and confirm the slot number.
+- In **Setup**, choose [1, 4 or 15 button slots](./Getting_Started_With_PM5.md#pm5-button-and-leds). **OK** applies the layout. **Back** cancels.
+- **Right** opens **Modes**. Use **Left / Right** to change pages and **Back** to return to the slots.
+- **OK** edits an empty slot or runs a filled one. While running, **OK** requests a stop. **Back** only ends the wait. If you see **Stop unconfirmed**, use the PM5 button.
 
 ## What doesn't (yet)
 

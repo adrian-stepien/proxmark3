@@ -167,3 +167,13 @@ endif ()
 if ("${APP_CFLAGS}" MATCHES "WITH_STANDALONE_DANKARMULTI")
     set(SRC_STANDALONE "${DIR_STANDALONE}/dankarmulti.c")
 endif ()
+
+if ("${APP_CFLAGS}" MATCHES "WITH_STANDALONE_PM5MULTI")
+    # hf_colin needs vtsend/frozen/nprintf (armsrc/), lf_nexid needs lfnexwatch (common/)
+    set(SRC_STANDALONE
+        "${DIR_STANDALONE}/pm5multi.c"
+        "${DIR_STANDALONE}/../vtsend.c"
+        "${DIR_STANDALONE}/../frozen.c"
+        "${DIR_STANDALONE}/../nprintf.c"
+        "${DIR_STANDALONE}/../../common/lfnexwatch.c")
+endif ()

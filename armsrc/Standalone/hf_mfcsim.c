@@ -51,11 +51,12 @@
  */
 
 #define HF_MFCSIM_DUMPFILE_SIM "hf_mfcsim_dump_%02d.bin"
+#undef DUMP_SIZE
 #define DUMP_SIZE 1024
 
-static char cur_dump_file[22] = {0};
+static char mfcsim_cur_dump_file[22] = {0};
 
-static bool fill_eml_from_file(char *dumpfile) {
+static bool mfcsim_fill_eml_from_file(char *dumpfile) {
     // check file exist
     if (exists_in_spiffs(dumpfile) == false) {
         Dbprintf(_RED_("Dump file %s not found!"), dumpfile);
@@ -82,7 +83,7 @@ static bool fill_eml_from_file(char *dumpfile) {
     return true;
 }
 
-static bool write_file_from_eml(char *dumpfile) {
+static bool mfcsim_write_file_from_eml(char *dumpfile) {
     if (exists_in_spiffs(dumpfile) == false) {
         Dbprintf(_RED_("Dump file %s not found!"), dumpfile);
         return false;
@@ -123,9 +124,9 @@ void RunMod(void) {
         LED(i, 0);
 
         //Try to load dump form flash
-        sprintf(cur_dump_file, HF_MFCSIM_DUMPFILE_SIM, i);
-        Dbprintf(_YELLOW_("[Slot: %d] Try to load dump file: %s"), i, cur_dump_file);
-        if (fill_eml_from_file(cur_dump_file) == false) {
+        sprintf(mfcsim_cur_dump_file, HF_MFCSIM_DUMPFILE_SIM, i);
+        Dbprintf(_YELLOW_("[Slot: %d] Try to load dump file: %s"), i, mfcsim_cur_dump_file);
+        if (mfcsim_fill_eml_from_file(mfcsim_cur_dump_file) == false) {
             Dbprintf(_YELLOW_("[Slot: %d] Dump load Failed, Next one!"), i);
             LEDsoff();
             continue;
@@ -151,7 +152,7 @@ void RunMod(void) {
         Dbprintf(_YELLOW_("[Slot: %d] Simulation end, Write Back to dump file!"), i);
 
         //Simulation end, Write Back
-        if (!write_file_from_eml(cur_dump_file)) {
+        if (!mfcsim_write_file_from_eml(mfcsim_cur_dump_file)) {
             Dbprintf(_RED_("[Slot: %d] Write Failed! Anyway, Change to next one!"), i);
             continue;
         }

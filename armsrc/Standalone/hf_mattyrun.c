@@ -122,7 +122,7 @@ static uint32_t mattyrun_cuid;
 static iso14a_card_select_t mattyrun_card;
 
 // Discover ISO 14443A cards
-static bool saMifareDiscover(void) {
+static bool mattyrun_sa_mifare_discover(void) {
     SpinDelay(500);
     iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
 
@@ -137,8 +137,8 @@ static bool saMifareDiscover(void) {
 
 // Customized MifareChkKeys that operates on the already detected card in
 // mattyrun_card and tests authentication with our dictionary
-static int saMifareChkKeys(uint8_t const blockNo, uint8_t const keyType, bool const clearTrace,
-                           uint16_t const keyCount, uint64_t const *const mfKeys, uint64_t *const key) {
+static int mattyrun_sa_mifare_check_keys(uint8_t const blockNo, uint8_t const keyType, bool const clearTrace,
+                                    uint16_t const keyCount, uint64_t const *const mfKeys, uint64_t *const key) {
 
     int retval = -1;
 
@@ -169,7 +169,7 @@ static int saMifareChkKeys(uint8_t const blockNo, uint8_t const keyType, bool co
 
         if (mattyrun_card.uidlen == 0) {
 
-            if (saMifareDiscover() == false) {
+            if (mattyrun_sa_mifare_discover() == false) {
 
                 if (i) {
                     --i; // try same key once again
@@ -352,11 +352,11 @@ void RunMod(void) {
     uint8_t foundKey[2][MIFARE_4K_MAXSECTOR][6];
 
     enum {
-        STATE_READ,
-        STATE_ATTACK,
-        STATE_LOAD,
-        STATE_EMULATE,
-    } state = STATE_READ;
+        mattyrun_STATE_READ,
+        mattyrun_STATE_ATTACK,
+        mattyrun_STATE_LOAD,
+        mattyrun_STATE_EMULATE,
+    } state = mattyrun_STATE_READ;
 
     for (;;) {
 
@@ -372,7 +372,7 @@ void RunMod(void) {
             break;
         }
 
-        if (state == STATE_READ) {
+        if (state == mattyrun_STATE_READ) {
             // Wait for card.
             // If detected, try to authenticate with dictionary keys.
 
@@ -381,7 +381,7 @@ void RunMod(void) {
             LED_C_ON();
             LED_D_OFF();
 
-            if (!saMifareDiscover()) {
+            if (!mattyrun_sa_mifare_discover()) {
                 SpinErr(LED_D, 50, 2);
                 continue;
             }
@@ -429,8 +429,8 @@ void RunMod(void) {
                     uint64_t currentKey = 0;
                     Dbprintf("[=] Testing sector %3" PRIu8 " (block %3" PRIu8 ") for key %c",
                              sec, FirstBlockOfSector(sec), (keyType == 0) ? 'A' : 'B');
-                    int key = saMifareChkKeys(FirstBlockOfSector(sec), keyType, true,
-                                              mfcKeyCount, &mfcKeys[0], &currentKey);
+                    int key = mattyrun_sa_mifare_check_keys(FirstBlockOfSector(sec), keyType, true,
+                                                       mfcKeyCount, &mfcKeys[0], &currentKey);
                     if (key == -2) {
                         DbpString("[" _RED_("!") "] " _RED_("Failed to select card!"));
                         SpinErr(LED_D, 50, 2);
@@ -482,11 +482,11 @@ void RunMod(void) {
 
             if (allKeysFound) {
                 DbpString("[" _GREEN_("+") "] " _GREEN_("All keys found"));
-                state = STATE_LOAD;
+                state = mattyrun_STATE_LOAD;
                 continue;
             } else if (keyFound) {
                 DbpString("[" _RED_("!") "] " _RED_("Some keys could not be found!"));
-                state = STATE_ATTACK;
+                state = mattyrun_STATE_ATTACK;
                 continue;
             } else {
                 DbpString("[" _RED_("!") "] " _RED_("No keys found!"));
@@ -495,7 +495,7 @@ void RunMod(void) {
                 continue;
             }
 
-        } else if (state == STATE_ATTACK) {
+        } else if (state == mattyrun_STATE_ATTACK) {
             // Do nested attack, set allKeysFound = true
 
             LED_A_OFF();
@@ -507,10 +507,10 @@ void RunMod(void) {
             DbpString("[" _RED_("!") "] " _RED_("There's currently no nested attack in MattyRun, sorry!"));
             // allKeysFound = true;
 
-            state = STATE_LOAD;
+            state = mattyrun_STATE_LOAD;
             continue;
 
-        } else if (state == STATE_LOAD) {
+        } else if (state == mattyrun_STATE_LOAD) {
             // Transfer found keys to memory.
             // If enabled, load full card content into emulator memory.
 
@@ -537,7 +537,7 @@ void RunMod(void) {
             DbpString("[=] Found keys have been transferred to the emulator memory.");
 
             if (MATTYRUN_NO_ECFILL) {
-                state = STATE_READ;
+                state = mattyrun_STATE_READ;
                 continue;
             }
 
@@ -561,10 +561,10 @@ void RunMod(void) {
 #endif
             }
 
-            state = STATE_EMULATE;
+            state = mattyrun_STATE_EMULATE;
             continue;
 
-        } else if (state == STATE_EMULATE) {
+        } else if (state == mattyrun_STATE_EMULATE) {
             // Finally, emulate the cloned card.
 
             LED_A_ON();
@@ -587,7 +587,7 @@ void RunMod(void) {
             Mifare1ksim(simflags, 0, mattyrun_uid, atqa, mattyrun_card.sak);
 
             DbpString("[=] Emulation ended.");
-            state = STATE_READ;
+            state = mattyrun_STATE_READ;
             continue;
 
         }

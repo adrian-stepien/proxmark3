@@ -181,6 +181,11 @@ endif
 ifneq (,$(findstring WITH_STANDALONE_HF_EMVPNG,$(APP_CFLAGS)))
     SRC_STANDALONE = hf_emvpng.c
 endif
+# WITH_STANDALONE_PM5MULTI
+ifneq (,$(findstring WITH_STANDALONE_PM5MULTI,$(APP_CFLAGS)))
+    # hf_colin needs vtsend/frozen/nprintf, lf_nexid needs lfnexwatch
+    SRC_STANDALONE = pm5multi.c vtsend.c frozen.c nprintf.c lfnexwatch.c
+endif
 
 ifneq (,$(findstring WITH_STANDALONE_DANKARMULTI,$(APP_CFLAGS)))
     SRC_STANDALONE = dankarmulti.c

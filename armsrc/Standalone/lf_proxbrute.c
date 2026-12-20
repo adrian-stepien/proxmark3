@@ -38,6 +38,7 @@ void RunMod(void) {
 
     uint32_t high, low;
 
+#undef STATE_READ
 #define STATE_READ  0
 #define STATE_BRUTE 1
 

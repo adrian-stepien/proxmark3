@@ -80,6 +80,9 @@ int rdv40_spiffs_append(const char *filename, const uint8_t *src, uint32_t size,
 int rdv40_spiffs_stat(const char *filename, uint32_t *size_in_bytes, RDV40SpiFFSSafetyLevel level);
 uint32_t size_in_spiffs(const char *filename);
 int exists_in_spiffs(const char *filename);
+// Returns SPIFFS_OK on success, SPIFFS_ERR_NOT_FOUND for a missing file,
+// or the underlying error if the lookup failed.
+int spiffs_file_status(const char *filename);
 
 void rdv40_spiffs_safe_wipe(void);
 int rdv40_spiffs_format(void);

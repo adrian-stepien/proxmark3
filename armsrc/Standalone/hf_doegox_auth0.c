@@ -81,37 +81,37 @@
 #include "BigBuf.h"
 
 typedef enum {
-    ST_LOOK_FOR_CARD = 0,
-    ST_SNIFF_AUTH,
-    ST_WAIT_BUTTON,
-    ST_WAIT_BUTTON_RELEASE,
-    ST_WRITE_AUTH0,
-    ST_EXIT
-} state_t;
+    auth0_ST_LOOK_FOR_CARD = 0,
+    auth0_ST_SNIFF_AUTH,
+    auth0_ST_WAIT_BUTTON,
+    auth0_ST_WAIT_BUTTON_RELEASE,
+    auth0_ST_WRITE_AUTH0,
+    auth0_ST_EXIT
+} auth0_state_t;
 
 typedef enum {
-    TAG_NONE = 0,
-    TAG_ULC,
-    TAG_ULAES,
-    TAG_OTHER
-} tag_t;
+    auth0_TAG_NONE = 0,
+    auth0_TAG_ULC,
+    auth0_TAG_ULAES,
+    auth0_TAG_OTHER
+} auth0_tag_t;
 
-static void blink_led_slow(uint8_t led) {
+static void auth0_blink_led_slow(uint8_t led) {
     LED(led, 1);
     SpinDelay(200);
     LED(led, 0);
     SpinDelay(200);
 }
 
-static void blink_led_fast(uint8_t led) {
+static void auth0_blink_led_fast(uint8_t led) {
     LED(led, 1);
     SpinDelay(40);
     LED(led, 0);
     SpinDelay(40);
 }
 
-static bool find_tag(tag_t *tag_type) {
-    *tag_type = TAG_NONE;
+static bool auth0_find_tag(auth0_tag_t *tag_type) {
+    *tag_type = auth0_TAG_NONE;
     iso14443a_setup(FPGA_HF_ISO14443A_READER_MOD);
     LED_D_OFF();
     iso14a_card_select_t card;
@@ -120,7 +120,7 @@ static bool find_tag(tag_t *tag_type) {
     }
     // Dbprintf("Found card with SAK: %02X, ATQA: %02X %02X", card.sak, card.atqa[0], card.atqa[1]);
     if (card.sak != 0x00 || card.atqa[0] != 0x44 || card.atqa[1] != 0x00) {
-        *tag_type = TAG_OTHER;
+        *tag_type = auth0_TAG_OTHER;
         // DbpString("Not an Ultralight C / Ultralight AES tag. Ignoring...");
         goto out;
     }
@@ -140,7 +140,7 @@ static bool find_tag(tag_t *tag_type) {
             if ((memcmp(version, "\x00\x04\x03\x01\x04\x00\x0F\x03", 8) == 0) ||
                     (memcmp(version, "\x00\x04\x03\x02\x04\x00\x0F\x03", 8) == 0) ||
                     (memcmp(version, "\x00\x04\x03\x03\x04\x00\x0F\x03", 8) == 0)) {
-                *tag_type = TAG_ULAES;
+                *tag_type = auth0_TAG_ULAES;
                 // DbpString("Found Ultralight AES");
             }
             break;
@@ -157,24 +157,24 @@ static bool find_tag(tag_t *tag_type) {
             ReaderTransmit(auth_cmd, sizeof(auth_cmd), NULL);
             resp_len = ReaderReceive(resp, ARRAYLEN(resp), NULL);
             if (resp_len == 11) {
-                *tag_type = TAG_ULC;
+                *tag_type = auth0_TAG_ULC;
                 // DbpString("Found Ultralight C");
             }
             break;
         }
         default:
-            *tag_type = TAG_OTHER;
+            *tag_type = auth0_TAG_OTHER;
             // DbpString("Not an Ultralight C / Ultralight AES tag. Ignoring...");
             break;
     }
 out:
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
-    return *tag_type != TAG_NONE;
+    return *tag_type != auth0_TAG_NONE;
 }
 
 // Derived from SniffIso14443a, but only sniffing tag responses
 // wait for mutual auth and check for RndA' size
-static bool RAMFUNC sniff_wait_for_rnda_reply(tag_t type) {
+static bool RAMFUNC sniff_wait_for_rnda_reply(auth0_tag_t type) {
 
     iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER);
 
@@ -264,7 +264,7 @@ static bool RAMFUNC sniff_wait_for_rnda_reply(tag_t type) {
                 if (MillerDecoding(readerdata, (rx_samples - 1) * 4)) {
                     // Dbprintf("Received reader command (%i):", uart->len);
                     // Dbhexdump(uart->len, receivedCmd, 0);
-                    if (type == TAG_ULAES && uart->len == 4 && receivedCmd[0] == 0x1A) {
+                    if (type == auth0_TAG_ULAES && uart->len == 4 && receivedCmd[0] == 0x1A) {
                         if (receivedCmd[1] == 0x00) {
                             found_auth_key0 = true;
                         } else if ((receivedCmd[1] == 0x01) || (receivedCmd[1] == 0x02)) {
@@ -290,10 +290,10 @@ static bool RAMFUNC sniff_wait_for_rnda_reply(tag_t type) {
                     // Dbhexdump(demod->len, receivedResp, 0);
 
                     // Watch for RNDA': 1+8+2 (ULC) or 1+16+2 (ULAES)
-                    if (type == TAG_ULC && demod->len == 11 && receivedResp[0] == 0x00) {
+                    if (type == auth0_TAG_ULC && demod->len == 11 && receivedResp[0] == 0x00) {
                         found_rnda_reply = true;
                         goto out;
-                    } else if (type == TAG_ULAES && found_auth_key0 && demod->len == 19 && receivedResp[0] == 0x00) {
+                    } else if (type == auth0_TAG_ULAES && found_auth_key0 && demod->len == 19 && receivedResp[0] == 0x00) {
                         found_rnda_reply = true;
                         found_auth_key0 = false;
                         goto out;
@@ -329,19 +329,19 @@ out:
     return found_rnda_reply;
 }
 
-static bool write_auth0(tag_t type) {
+static bool write_auth0(auth0_tag_t type) {
     // Write AUTH0 depending on tag type
     // UL-C:   block 0x2A -> 30000000
     // UL-AES: block 0x29 -> 0000003C
     bool success = false;
     uint8_t cmd[8] = {MIFARE_ULC_WRITE};
-    if (type == TAG_ULC) {
+    if (type == auth0_TAG_ULC) {
         cmd[1] = 0x2A;
         cmd[2] = 0x30;
         cmd[3] = 0x00;
         cmd[4] = 0x00;
         cmd[5] = 0x00;
-    } else if (type == TAG_ULAES) {
+    } else if (type == auth0_TAG_ULAES) {
         cmd[1] = 0x29;
         cmd[2] = 0x00;
         cmd[3] = 0x00;
@@ -371,8 +371,8 @@ void ModInfo(void) {
 }
 
 void RunMod(void) {
-    state_t state = ST_LOOK_FOR_CARD;
-    tag_t tag_type = TAG_NONE;
+    auth0_state_t state = auth0_ST_LOOK_FOR_CARD;
+    auth0_tag_t tag_type = auth0_TAG_NONE;
 
     StandAloneMode();
     Dbprintf("Doegox Ultralight C / Ultralight AES unlocker started");
@@ -383,39 +383,39 @@ void RunMod(void) {
     bool welcome_state_button = true;
 
     for (;;) {
-        if (state == ST_EXIT || ((state != ST_WAIT_BUTTON) && (state != ST_WAIT_BUTTON_RELEASE) && BUTTON_PRESS())) {
+        if (state == auth0_ST_EXIT || ((state != auth0_ST_WAIT_BUTTON) && (state != auth0_ST_WAIT_BUTTON_RELEASE) && BUTTON_PRESS())) {
             break;
         }
 
         switch (state) {
-            case ST_LOOK_FOR_CARD: {
+            case auth0_ST_LOOK_FOR_CARD: {
                 if (welcome_state_look) {
                     Dbprintf("Place an Ultralight C or Ultralight AES tag on the Proxmark3.");
                     welcome_state_look = false;
                 }
-                blink_led_slow(LED_A);
-                if (find_tag(&tag_type)) {
-                    if (tag_type == TAG_ULC) {
+                auth0_blink_led_slow(LED_A);
+                if (auth0_find_tag(&tag_type)) {
+                    if (tag_type == auth0_TAG_ULC) {
                         DbpString("Found Ultralight C tag!");
-                        state = ST_SNIFF_AUTH;
+                        state = auth0_ST_SNIFF_AUTH;
                         // SpinDelay(1000);
                         break;
-                    } else if (tag_type == TAG_ULAES) {
+                    } else if (tag_type == auth0_TAG_ULAES) {
                         DbpString("Found Ultralight AES tag!");
-                        state = ST_SNIFF_AUTH;
+                        state = auth0_ST_SNIFF_AUTH;
                         // SpinDelay(1000);
                         break;
                     } else {
                         DbpString("Found other tag type, ignoring...");
                         uint32_t t0 = GetTickCount();
                         while (GetTickCount() - t0 < 2000) {
-                            blink_led_fast(LED_A);
+                            auth0_blink_led_fast(LED_A);
                         }
                     }
                 }
                 break;
             }
-            case ST_SNIFF_AUTH: {
+            case auth0_ST_SNIFF_AUTH: {
                 if (welcome_state_sniff) {
                     Dbprintf("Bring the tag and Proxmark3 together slowly towards the authenticating reader.");
                     welcome_state_sniff = false;
@@ -426,33 +426,33 @@ void RunMod(void) {
                     LED_B_ON();
                     LED_C_ON();
                     DbpString("Card is authenticated!");
-                    state = ST_WAIT_BUTTON;
+                    state = auth0_ST_WAIT_BUTTON;
                 }
                 break;
             }
-            case ST_WAIT_BUTTON: {
+            case auth0_ST_WAIT_BUTTON: {
                 if (welcome_state_button) {
                     Dbprintf("Pull the tag and Proxmark3 together away from the reader, then press the button.");
                     welcome_state_button = false;
                 }
                 LED_A_ON();
                 LED_B_ON();
-                blink_led_slow(LED_C);
+                auth0_blink_led_slow(LED_C);
                 if (BUTTON_PRESS()) {
-                    state = ST_WAIT_BUTTON_RELEASE;
+                    state = auth0_ST_WAIT_BUTTON_RELEASE;
                 }
                 break;
             }
-            case ST_WAIT_BUTTON_RELEASE: {
+            case auth0_ST_WAIT_BUTTON_RELEASE: {
                 LED_A_ON();
                 LED_B_ON();
-                blink_led_slow(LED_C);
+                auth0_blink_led_slow(LED_C);
                 if (BUTTON_PRESS() == false) {
-                    state = ST_WRITE_AUTH0;
+                    state = auth0_ST_WRITE_AUTH0;
                 }
                 break;
             }
-            case ST_WRITE_AUTH0: {
+            case auth0_ST_WRITE_AUTH0: {
                 LED_A_ON();
                 LED_B_ON();
                 LED_C_ON();
@@ -463,16 +463,16 @@ void RunMod(void) {
                 } else {
                     Dbprintf("AUTH0 write failed. Press the button to exit.");
                     while (!BUTTON_PRESS()) {
-                        blink_led_fast(LED_D);
+                        auth0_blink_led_fast(LED_D);
                     }
                 }
-                state = ST_EXIT;
+                state = auth0_ST_EXIT;
                 break;
             }
-            case ST_EXIT:
+            case auth0_ST_EXIT:
                 break;
             default:
-                state = ST_LOOK_FOR_CARD;
+                state = auth0_ST_LOOK_FOR_CARD;
                 break;
         }
         WDT_HIT();

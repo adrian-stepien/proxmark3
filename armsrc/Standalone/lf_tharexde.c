@@ -72,7 +72,9 @@
  * - mem spiffs remove -f lf_em4x50_collect.log
  */
 
+#undef STATE_SIM
 #define STATE_SIM                       0
+#undef STATE_READ
 #define STATE_READ                      1
 #define LF_EM4X50_INPUTFILE_SIM         "lf_em4x50_simulate.eml"
 #define LF_EM4X50_LOGFILE_SIM           "lf_em4x50_passwords.log"
@@ -88,7 +90,7 @@ static void LoadDataInstructions(const char *inputfile) {
     Dbprintf("4. start standalone mode");
 }
 
-static void DownloadLogInstructions(const char *logfile) {
+static void tharexde_download_log_instructions(const char *logfile) {
     Dbprintf("");
     Dbprintf("To get the logfile from flash and display it:");
     Dbprintf("1. mem spiffs dump -s %s", logfile);
@@ -131,7 +133,7 @@ static bool get_input_data_from_file(uint32_t *tag, char *inputfile) {
     return ((now == EM4X50_NO_WORDS) && (tag[EM4X50_DEVICE_SERIAL] != tag[EM4X50_DEVICE_ID]));
 }
 
-static void append(const char *filename, uint8_t *entry, size_t entry_len) {
+static void tharexde_append(const char *filename, uint8_t *entry, size_t entry_len) {
     if (exists_in_spiffs(filename)) {
         rdv40_spiffs_append(filename, entry, entry_len, RDV40_SPIFFS_SAFETY_SAFE);
     } else {
@@ -145,7 +147,7 @@ static void save_pwds(uint32_t *pwdlist, size_t no_pwd) {
         for (int i = 0; i < no_pwd; i++) {
             uint8_t entry[10] = {0};
             sprintf((char *)entry, "%08"PRIx32"\n", pwdlist[i]);
-            append(LF_EM4X50_LOGFILE_SIM, entry, strlen((char *)entry));
+            tharexde_append(LF_EM4X50_LOGFILE_SIM, entry, strlen((char *)entry));
             Dbprintf("received password: %08"PRIx32"", pwdlist[i]);
         }
     }
@@ -280,7 +282,7 @@ void RunMod(void) {
                 }
                 Dbprintf("%s", entry);
                 sprintf((char *)entry + strlen((char *)entry), "\n");
-                append(LF_EM4X50_LOGFILE_COLLECT, entry, strlen((char *)entry));
+                tharexde_append(LF_EM4X50_LOGFILE_COLLECT, entry, strlen((char *)entry));
             }
         }
 
@@ -288,11 +290,11 @@ void RunMod(void) {
     }
 
     if (state == STATE_READ) {
-        DownloadLogInstructions(LF_EM4X50_LOGFILE_COLLECT);
+        tharexde_download_log_instructions(LF_EM4X50_LOGFILE_COLLECT);
     } else {
         // save and display passwords
         save_pwds(pwdlist, no_pwd);
-        DownloadLogInstructions(LF_EM4X50_LOGFILE_SIM);
+        tharexde_download_log_instructions(LF_EM4X50_LOGFILE_SIM);
     }
 
     LED_D_ON();

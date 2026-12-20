@@ -4446,9 +4446,18 @@ static void PacketReceived(PacketCommandNG *packet) {
                 bb[0] = payload->arg;
             } else {
                 memcpy(bb, payload->mode, payload->mlen);
+                bb[payload->mlen] = 0; // NUL-terminate for the string users
             }
 
+#ifdef WITH_STANDALONE_PM5MULTI
+            if (RunPm5Multi(payload->mlen > 0))
+                reply_ng(CMD_STANDALONE, PM3_SUCCESS, NULL, 0);
+            else
+                reply_ng(CMD_STANDALONE, PM3_EINVARG, NULL, 0);
+#else
             RunMod();
+            reply_ng(CMD_STANDALONE, PM3_SUCCESS, NULL, 0);
+#endif
             break;
         }
         case CMD_CAPABILITIES: {
@@ -4499,6 +4508,77 @@ static void PacketReceived(PacketCommandNG *packet) {
 #endif
             break;
         }
+#ifdef WITH_STANDALONE_PM5MULTI
+        case CMD_STANDALONE_MODES: {
+            standalone_modes_t modes = {0};
+            // The wire struct is fixed at STANDALONE_MODES_MAX slots.
+            int n = pm5multi_num_modes;
+            if (n > STANDALONE_MODES_MAX)
+                n = STANDALONE_MODES_MAX;
+            modes.count = n;
+            for (int i = 0; i < modes.count; i++) {
+                strncpy(modes.ids[i], pm5multi_mode_id(i), STANDALONE_MODE_ID_MAX - 1);
+            }
+            reply_ng(CMD_STANDALONE_MODES, PM3_SUCCESS, (uint8_t *)&modes, sizeof(modes));
+            break;
+        }
+        case CMD_STANDALONE_FAVS: {
+            if (packet->length != 1 || packet->data.asBytes[0] != PM5_FAV_VERSION) {
+                reply_ng(CMD_STANDALONE_FAVS, PM3_EINVARG, NULL, 0);
+                break;
+            }
+            pm5_favorites_t settings;
+            int rc = pm5multi_favs_load(&settings);
+            if (rc != PM3_SUCCESS)
+                reply_ng(CMD_STANDALONE_FAVS, rc, NULL, 0);
+            else
+                reply_ng(CMD_STANDALONE_FAVS, rc, (uint8_t *)&settings, sizeof(settings));
+            break;
+        }
+        case CMD_STANDALONE_FAV_SET: {
+            int rc = PM3_EINVARG;
+            if (packet->length == sizeof(pm5_fav_update_t)) {
+                const pm5_fav_update_t *update = (const pm5_fav_update_t *)packet->data.asBytes;
+                rc = pm5multi_fav_set(&update->change, update);
+            }
+            reply_ng(CMD_STANDALONE_FAV_SET, rc, NULL, 0);
+            break;
+        }
+        case CMD_PM5_BUTTON_SLOTS: {
+            int rc = PM3_EINVARG;
+            if (packet->length == sizeof(pm5_button_slots_t))
+                rc = pm5multi_set_count((const pm5_button_slots_t *)packet->data.asBytes);
+            reply_ng(CMD_PM5_BUTTON_SLOTS, rc, NULL, 0);
+            break;
+        }
+        case CMD_PM5_STANDALONE_START: {
+            if (packet->length != sizeof(pm5_standalone_start_t)) {
+                reply_ng(CMD_PM5_STANDALONE_START, PM3_EINVARG, NULL, 0);
+                break;
+            }
+            const pm5_standalone_start_t *req = (const pm5_standalone_start_t *)packet->data.asBytes;
+            char id[STANDALONE_MODE_ID_MAX];
+            char input[STANDALONE_MODE_ID_MAX];
+            memcpy(id, req->id, STANDALONE_MODE_ID_MAX);
+            memcpy(input, req->input, STANDALONE_MODE_ID_MAX);
+            id[STANDALONE_MODE_ID_MAX - 1] = 0;
+            input[STANDALONE_MODE_ID_MAX - 1] = 0;
+            if (RunPm5MultiStart(id, input))
+                reply_ng(CMD_PM5_STANDALONE_START, PM3_SUCCESS, NULL, 0);
+            else
+                reply_ng(CMD_PM5_STANDALONE_START, PM3_EINVARG, NULL, 0);
+            break;
+        }
+#elif defined(PM5)
+        // Give hosts a definite answer even on a single-mode build.
+        case CMD_STANDALONE_MODES:
+        case CMD_STANDALONE_FAVS:
+        case CMD_STANDALONE_FAV_SET:
+        case CMD_PM5_BUTTON_SLOTS:
+        case CMD_PM5_STANDALONE_START:
+            reply_ng(packet->cmd, PM3_ENOTIMPL, NULL, 0);
+            break;
+#endif
 #ifdef PM5
         case CMD_PM5_RTTTL: {
             // The packet's RAM payload remains alive throughout blocking playback.

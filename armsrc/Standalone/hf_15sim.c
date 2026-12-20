@@ -35,6 +35,7 @@
 #include "BigBuf.h"
 #include "crc16.h"
 
+#undef AddCrc15
 #define AddCrc15(data, len)     compute_crc(CRC_15693, (data), (len), (data)+(len), (data)+(len)+1)
 //#define CalculateCrc15(data, len)  Crc16ex(CRC_15693, (data), (len) + 2);
 #define CheckCrc15(data, len)   check_crc(CRC_15693, (data), (len))
@@ -42,7 +43,7 @@
 #define ISO15693_READER_TIMEOUT            330  // 330/212kHz = 1558us
 #define HF_15693SIM_LOGFILE "hf_15693sim.trace"
 
-static void DownloadTraceInstructions(void) {
+static void hf_15sim_download_trace_instructions(void) {
     Dbprintf("");
 #ifdef WITH_FLASH
     Dbprintf("To get the trace from flash and display it:");
@@ -57,7 +58,7 @@ static void DownloadTraceInstructions(void) {
 
 void ModInfo(void) {
     DbpString(" HF 15693 SIM,  a ISO15693 simulator - lnv42");
-    DownloadTraceInstructions();
+    hf_15sim_download_trace_instructions();
 }
 
 void RunMod(void) {
@@ -230,5 +231,5 @@ void RunMod(void) {
 
     Dbprintf("-=[ exit ]=-");
     LEDsoff();
-    DownloadTraceInstructions();
+    hf_15sim_download_trace_instructions();
 }

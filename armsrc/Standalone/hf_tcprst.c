@@ -102,13 +102,18 @@ void RunMod(void) {
 
 
 //ST25TA Rothult values
+#undef SAK
 #define SAK 0x20
+#undef ATQA0
 #define ATQA0 0x42
+#undef ATQA1
 #define ATQA1 0x00
 
 // Allocate 512 bytes for the dynamic modulation, created when the reader queries for it
 // Such a response is less time critical, so we can prepare them on the fly
+#undef DYNAMIC_RESPONSE_BUFFER_SIZE
 #define DYNAMIC_RESPONSE_BUFFER_SIZE 64
+#undef DYNAMIC_MODULATION_BUFFER_SIZE
 #define DYNAMIC_MODULATION_BUFFER_SIZE 512
 
     uint8_t flags = 0;
@@ -140,9 +145,12 @@ void RunMod(void) {
     };
 
 // States for standalone
+#undef STATE_READ
 #define STATE_READ 0
+#undef STATE_SIM
 #define STATE_SIM  1
 #define STATE_DUMP 2
+#undef STATE_EMUL
 #define STATE_EMUL 3
 
     uint8_t state = STATE_READ;

@@ -19,6 +19,13 @@
 #ifndef PM3LINE_H__
 #define PM3LINE_H__
 
+#include <stdbool.h>
+
+// Menu keys. Enter returns a newline. Ctrl-C and Ctrl-D return EOF.
+enum { PM3LINE_ESC = 0x1b, PM3LINE_UP = 256, PM3LINE_DOWN, PM3LINE_LEFT, PM3LINE_RIGHT };
+bool pm3line_key_mode(bool enable);
+int pm3line_read_key(void);
+
 void pm3line_init(void);
 void pm3line_install_signals(void);
 char *pm3line_read(const char *s);

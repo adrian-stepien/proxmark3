@@ -81,39 +81,39 @@
 #include "BigBuf.h"
 
 typedef enum {
-    ST_LOOK_FOR_CARD = 0,
-    ST_SNIFF_COMMIT,
-    ST_WAIT_BUTTON,
-    ST_WAIT_BUTTON_RELEASE,
-    ST_COMMIT,
-    ST_EXIT
-} state_t;
+    commit_ST_LOOK_FOR_CARD = 0,
+    commit_ST_SNIFF_COMMIT,
+    commit_ST_WAIT_BUTTON,
+    commit_ST_WAIT_BUTTON_RELEASE,
+    commit_ST_COMMIT,
+    commit_ST_EXIT
+} commit_state_t;
 
 typedef enum {
-    TAG_NONE = 0,
-    TAG_MFDES,
-    TAG_OTHER,
-} tag_t;
+    commit_TAG_NONE = 0,
+    commit_TAG_MFDES,
+    commit_TAG_OTHER,
+} commit_tag_t;
 
 static uint8_t commitCmd[256];
 static uint16_t commitCmdLen;
 
-static void blink_led_slow(uint8_t led) {
+static void commit_blink_led_slow(uint8_t led) {
     LED(led, 1);
     SpinDelay(200);
     LED(led, 0);
     SpinDelay(200);
 }
 
-static void blink_led_fast(uint8_t led) {
+static void commit_blink_led_fast(uint8_t led) {
     LED(led, 1);
     SpinDelay(40);
     LED(led, 0);
     SpinDelay(40);
 }
 
-static bool find_tag(tag_t *tag_type) {
-    *tag_type = TAG_NONE;
+static bool commit_find_tag(commit_tag_t *tag_type) {
+    *tag_type = commit_TAG_NONE;
     iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
     LED_D_OFF();
     iso14a_card_select_t card;
@@ -123,7 +123,7 @@ static bool find_tag(tag_t *tag_type) {
 
     Dbprintf("Found card with SAK: %02X, ATQA: %02X %02X", card.sak, card.atqa[0], card.atqa[1]);
     if (card.sak != 0x20) {
-        *tag_type = TAG_OTHER;
+        *tag_type = commit_TAG_OTHER;
         DbpString("Not a DESFire tag. Ignoring...");
         goto out;
     }
@@ -136,14 +136,14 @@ static bool find_tag(tag_t *tag_type) {
     // Dbprintf("GetVersion resp(%u):", version_len);
     // Dbhexdump(version_len, version, 0);
     if ((version_len >= 3) && (version[1] == 0x04) && ((version[2] & 0x0F) == 0x01)) {
-        *tag_type = TAG_MFDES;
+        *tag_type = commit_TAG_MFDES;
         DbpString("Found DESFire");
         goto out;
     }
-    *tag_type = TAG_OTHER;
+    *tag_type = commit_TAG_OTHER;
 out:
     FpgaWriteConfWord(FPGA_MAJOR_MODE_OFF);
-    return *tag_type != TAG_NONE;
+    return *tag_type != commit_TAG_NONE;
 }
 
 static tUart14a *uart;
@@ -151,7 +151,7 @@ static tDemod14a *demod;
 
 // Derived from SniffIso14443a
 // wait for commit command
-static bool RAMFUNC sniff_wait_for_commit(tag_t type) {
+static bool RAMFUNC sniff_wait_for_commit(commit_tag_t type) {
 
     iso14443a_setup(FPGA_HF_ISO14443A_SNIFFER);
 
@@ -295,7 +295,7 @@ out:
     return found_commit;
 }
 
-static bool commit(tag_t type) {
+static bool commit(commit_tag_t type) {
     bool success = false;
     uint8_t resp[15] = {0x00};
     uint16_t resp_len = 0;
@@ -315,8 +315,8 @@ void ModInfo(void) {
 }
 
 void RunMod(void) {
-    state_t state = ST_LOOK_FOR_CARD;
-    tag_t tag_type = TAG_NONE;
+    commit_state_t state = commit_ST_LOOK_FOR_CARD;
+    commit_tag_t tag_type = commit_TAG_NONE;
 
     uart = GetUart14a();
     demod = GetDemod14a();
@@ -331,34 +331,34 @@ void RunMod(void) {
     bool welcome_state_button = true;
 
     for (;;) {
-        if (state == ST_EXIT || ((state != ST_WAIT_BUTTON) && (state != ST_WAIT_BUTTON_RELEASE) && BUTTON_PRESS())) {
+        if (state == commit_ST_EXIT || ((state != commit_ST_WAIT_BUTTON) && (state != commit_ST_WAIT_BUTTON_RELEASE) && BUTTON_PRESS())) {
             break;
         }
 
         switch (state) {
-            case ST_LOOK_FOR_CARD: {
+            case commit_ST_LOOK_FOR_CARD: {
                 if (welcome_state_look) {
                     Dbprintf("Place a DESFire tag on the Proxmark3.");
                     welcome_state_look = false;
                 }
-                blink_led_slow(LED_A);
-                if (find_tag(&tag_type)) {
-                    if (tag_type == TAG_MFDES) {
+                commit_blink_led_slow(LED_A);
+                if (commit_find_tag(&tag_type)) {
+                    if (tag_type == commit_TAG_MFDES) {
                         DbpString("Found DESFire tag!");
-                        state = ST_SNIFF_COMMIT;
+                        state = commit_ST_SNIFF_COMMIT;
                         // SpinDelay(1000);
                         break;
                     } else {
                         DbpString("Found other tag type, ignoring...");
                         uint32_t t0 = GetTickCount();
                         while (GetTickCount() - t0 < 2000) {
-                            blink_led_fast(LED_A);
+                            commit_blink_led_fast(LED_A);
                         }
                     }
                 }
                 break;
             }
-            case ST_SNIFF_COMMIT: {
+            case commit_ST_SNIFF_COMMIT: {
                 if (welcome_state_sniff) {
                     Dbprintf("Bring the tag and Proxmark3 together slowly towards the authenticating reader.");
                     welcome_state_sniff = false;
@@ -369,33 +369,33 @@ void RunMod(void) {
                     LED_B_ON();
                     LED_C_ON();
                     DbpString("Reader wants to commit!");
-                    state = ST_WAIT_BUTTON;
+                    state = commit_ST_WAIT_BUTTON;
                 }
                 break;
             }
-            case ST_WAIT_BUTTON: {
+            case commit_ST_WAIT_BUTTON: {
                 if (welcome_state_button) {
                     Dbprintf("Pull the tag and Proxmark3 together away from the reader, then press the button.");
                     welcome_state_button = false;
                 }
                 LED_A_ON();
                 LED_B_ON();
-                blink_led_slow(LED_C);
+                commit_blink_led_slow(LED_C);
                 if (BUTTON_PRESS()) {
-                    state = ST_WAIT_BUTTON_RELEASE;
+                    state = commit_ST_WAIT_BUTTON_RELEASE;
                 }
                 break;
             }
-            case ST_WAIT_BUTTON_RELEASE: {
+            case commit_ST_WAIT_BUTTON_RELEASE: {
                 LED_A_ON();
                 LED_B_ON();
-                blink_led_slow(LED_C);
+                commit_blink_led_slow(LED_C);
                 if (BUTTON_PRESS() == false) {
-                    state = ST_COMMIT;
+                    state = commit_ST_COMMIT;
                 }
                 break;
             }
-            case ST_COMMIT: {
+            case commit_ST_COMMIT: {
                 LED_A_ON();
                 LED_B_ON();
                 LED_C_ON();
@@ -406,16 +406,16 @@ void RunMod(void) {
                 } else {
                     Dbprintf("Commit failed. Press the button to exit.");
                     while (!BUTTON_PRESS()) {
-                        blink_led_fast(LED_D);
+                        commit_blink_led_fast(LED_D);
                     }
                 }
-                state = ST_EXIT;
+                state = commit_ST_EXIT;
                 break;
             }
-            case ST_EXIT:
+            case commit_ST_EXIT:
                 break;
             default:
-                state = ST_LOOK_FOR_CARD;
+                state = commit_ST_LOOK_FOR_CARD;
                 break;
         }
         WDT_HIT();

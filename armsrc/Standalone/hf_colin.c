@@ -96,11 +96,11 @@ static iso14a_card_select_t colin_p_card;
 static int colin_currline;
 static int colin_currfline;
 static int colin_curlline;
-static int cjat91_saMifareChkKeys(uint8_t blockNo, uint8_t keyType, bool clearTrace, uint8_t keyCount, const uint8_t *datain, uint64_t *key);
-static int e_MifareECardLoad(uint32_t numofsectors, uint8_t keytype);
-static void __attribute__((noinline)) saMifareMakeTag(void);
-static int saMifareCSetBlock(uint32_t arg0, uint32_t arg1, uint32_t arg2, const uint8_t *datain);
-static void __attribute__((noinline)) WriteTagToFlash(uint32_t uid, size_t size);
+static int colin_cjat91_sa_mifare_check_keys(uint8_t blockNo, uint8_t keyType, bool clearTrace, uint8_t keyCount, const uint8_t *datain, uint64_t *key);
+static int colin_e_mifare_e_card_load(uint32_t numofsectors, uint8_t keytype);
+static void __attribute__((noinline)) colin_sa_mifare_make_tag(void);
+static int colin_sa_mifare_c_set_block(uint32_t arg0, uint32_t arg1, uint32_t arg2, const uint8_t *datain);
+static void __attribute__((noinline)) colin_write_tag_to_flash(uint32_t uid, size_t size);
 
 // TODO : Implement fast read of KEYS like in RFIdea
 // also http://ext.delaat.net/rp/2015-2016/p04/report.pdf
@@ -326,7 +326,7 @@ static void __attribute__((noinline)) ReadLastTagFromFlash(void) {
     return;
 }
 
-static void __attribute__((noinline)) WriteTagToFlash(uint32_t uid, size_t size) {
+static void __attribute__((noinline)) colin_write_tag_to_flash(uint32_t uid, size_t size) {
     SpinOff(0);
     LED_A_ON();
     LED_B_ON();
@@ -608,7 +608,7 @@ failtag:
     // then let's expose this optimal case of well known vigik schemes :
     for (uint8_t type = 0; type < 2 && !err && !trapped; type++) {
         for (int sec = 0; sec < sectorsCnt && !err && !trapped; ++sec) {
-            key = cjat91_saMifareChkKeys(sec * 4, type, NULL, size, &keyBlock[0], &key64);
+            key = colin_cjat91_sa_mifare_check_keys(sec * 4, type, NULL, size, &keyBlock[0], &key64);
 
             if (key == -1) {
                 err = 1;
@@ -699,14 +699,14 @@ failtag:
     cjSetCursLeft();
 
     DbprintfEx(FLAG_NEWLINE, "%s>>%s Filling Emulator <- from A keys...", _XYELLOW_, _XWHITE_);
-    filled = e_MifareECardLoad(sectorsCnt, 0);
+    filled = colin_e_mifare_e_card_load(sectorsCnt, 0);
     if (filled != PM3_SUCCESS) {
         cjSetCursLeft();
 
         DbprintfEx(FLAG_NEWLINE, "%s>>%s W_FAILURE ! %sTrying fallback B keys....", _XRED_, _XORANGE_, _XWHITE_);
 
         // no trace, no dbg
-        filled = e_MifareECardLoad(sectorsCnt, 1);
+        filled = colin_e_mifare_e_card_load(sectorsCnt, 1);
         if (filled != PM3_SUCCESS) {
             cjSetCursLeft();
             DbprintfEx(FLAG_NEWLINE, "FATAL:EML_FALLBACKFILL_B");
@@ -730,7 +730,7 @@ failtag:
     cjSetCursLeft();
     cjSetCursLeft();
 
-    WriteTagToFlash(colin_cjcuid, 1024);
+    colin_write_tag_to_flash(colin_cjcuid, 1024);
 
 readysim:
     cjSetCursLeft();
@@ -775,7 +775,7 @@ readysim:
     cjSetCursLeft();
 
     DbprintfEx(FLAG_NEWLINE, "-> Trying a clone !");
-    saMifareMakeTag();
+    colin_sa_mifare_make_tag();
     cjSetCursLeft();
     vtsend_cursor_position_restore(NULL);
     DbprintfEx(FLAG_NEWLINE, "%s[ CLONED? ]", _XCYAN_);
@@ -801,7 +801,7 @@ readysim:
  * - *datain used as error return
  * - tracing is falsed
  */
-static int e_MifareECardLoad(uint32_t numofsectors, uint8_t keytype) {
+static int colin_e_mifare_e_card_load(uint32_t numofsectors, uint8_t keytype) {
     uint8_t numSectors = numofsectors;
     uint8_t keyType = keytype;
 
@@ -863,8 +863,8 @@ static int e_MifareECardLoad(uint32_t numofsectors, uint8_t keytype) {
 
 /* the chk function is a piwi'ed(tm) check that will try all keys for
 a particular sector. also no tracing no dbg */
-static int cjat91_saMifareChkKeys(uint8_t blockNo, uint8_t keyType, bool clearTrace,
-                                  uint8_t keyCount, const uint8_t *datain, uint64_t *key) {
+static int colin_cjat91_sa_mifare_check_keys(uint8_t blockNo, uint8_t keyType, bool clearTrace,
+                                        uint8_t keyCount, const uint8_t *datain, uint64_t *key) {
     iso14443a_setup(FPGA_HF_ISO14443A_READER_LISTEN);
     set_tracing(false);
 
@@ -900,7 +900,7 @@ static int cjat91_saMifareChkKeys(uint8_t blockNo, uint8_t keyType, bool clearTr
     return retval;
 }
 
-static void __attribute__((noinline)) saMifareMakeTag(void) {
+static void __attribute__((noinline)) colin_sa_mifare_make_tag(void) {
     uint8_t cfail = 0;
     cjSetCursLeft();
     cjTabulize();
@@ -928,7 +928,7 @@ static void __attribute__((noinline)) saMifareMakeTag(void) {
         if (blockNum == 16 * 4 - 1)
             flags = 0x04 + 0x10;
 
-        if (saMifareCSetBlock(0, flags & 0xFE, blockNum, mblock)) {
+        if (colin_sa_mifare_c_set_block(0, flags & 0xFE, blockNum, mblock)) {
             cjSetCursFRight();
             if (colin_currfline > 53) {
                 colin_currfline = 54;
@@ -960,7 +960,7 @@ static void __attribute__((noinline)) saMifareMakeTag(void) {
 // Matt's StandAlone mod.
 // Work with "magic Chinese" card (email him: ouyangweidaxian@live.cn)
 //-----------------------------------------------------------------------------
-static int saMifareCSetBlock(uint32_t arg0, uint32_t arg1, uint32_t arg2, const uint8_t *datain) {
+static int colin_sa_mifare_c_set_block(uint32_t arg0, uint32_t arg1, uint32_t arg2, const uint8_t *datain) {
     // params
     uint8_t needWipe = arg0;
     // bit 0 - need get UID

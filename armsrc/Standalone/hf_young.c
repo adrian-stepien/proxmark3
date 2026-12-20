@@ -32,6 +32,7 @@
 #include "iso14443a.h"
 #include "protocols.h"
 
+#undef OPTS
 #define OPTS 2
 
 typedef struct {
@@ -39,7 +40,7 @@ typedef struct {
     uint8_t uidlen;
     uint8_t atqa[2];
     uint8_t sak;
-} PACKED card_clone_t;
+} PACKED young_card_clone_t;
 
 
 void ModInfo(void) {
@@ -54,7 +55,7 @@ void RunMod(void) {
     int selected = 0, playing = 0, iGotoRecord = 0, iGotoClone = 0;
     int cardRead[OPTS] = {0};
 
-    card_clone_t uids[OPTS];
+    young_card_clone_t uids[OPTS];
     iso14a_card_select_t card[OPTS];
     uint8_t params = (MAGIC_SINGLE | MAGIC_WUPC | MAGIC_DATAIN);
 

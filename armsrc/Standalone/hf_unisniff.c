@@ -146,7 +146,7 @@
 #define HF_UNISNIFF_SAVE_MODE_NONE      2
 
 #ifdef WITH_FLASH
-static void UniSniff_DownloadTraceInstructions(char *fn, const char *proto) {
+static void hf_unisniff_download_trace_instructions(char *fn, const char *proto) {
     Dbprintf("");
     Dbprintf("To get the trace from flash and display it:");
     Dbprintf(" 1.  mem spiffs dump -s %s -d hf_unisniff.trace", fn);
@@ -178,6 +178,14 @@ void RunMod(void) {
         for (sniff_protocol = 0; sniff_protocol < ARRAYLEN(protocols); sniff_protocol++) {
             if (strcmp(protocols[sniff_protocol], bb) == 0) {
                 break;
+            }
+        }
+        if (sniff_protocol == ARRAYLEN(protocols)) {
+            Dbprintf("Unknown protocol '%s', using compile-time default", bb);
+            for (sniff_protocol = 0; sniff_protocol < ARRAYLEN(protocols); sniff_protocol++) {
+                if (strcmp(protocols[sniff_protocol], HF_UNISNIFF_PROTOCOL) == 0) {
+                    break;
+                }
             }
         }
     } else {
@@ -409,7 +417,7 @@ void RunMod(void) {
                 Dbprintf("Appended trace to " _YELLOW_("%s"), filename);
             }
         }
-        UniSniff_DownloadTraceInstructions(filename, protocols[sniff_protocol]);
+        hf_unisniff_download_trace_instructions(filename, protocols[sniff_protocol]);
     }
 
     LED_D_ON();

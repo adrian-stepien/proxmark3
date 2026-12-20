@@ -40,6 +40,7 @@
 #include "ticks_apis.h"
 #include "lfops.h"
 
+#undef OPTS
 #define OPTS 3
 
 static void hid_corporate_1000_calculate_checksum_and_set(uint32_t *high, uint32_t *low, uint32_t cardnum, uint32_t fc);

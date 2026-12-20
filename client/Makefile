@@ -768,6 +768,7 @@ SRCS =  mifare/aiddesfire.c \
         cmdpm5.c \
         cmdhwcep.c \
         cmdhwceplogic.c \
+        cmdpm5modes.c \
         cmdcrc.c \
         cmddata.c \
         cmdflashmem.c \

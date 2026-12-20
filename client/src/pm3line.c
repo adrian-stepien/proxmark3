@@ -21,7 +21,12 @@
 #include <stdio.h> // for Mingw readline and for getline
 #include <string.h>
 #include <signal.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <conio.h>
+#else
+#include <errno.h>
+#include <termios.h>
+#include <sys/select.h>
 #include <unistd.h>                      // write, isatty, STDOUT_FILENO
 #endif
 #if defined(HAVE_READLINE)
@@ -129,6 +134,126 @@ static void ln_command_completion(const char *text, linenoiseCompletions *lc) {
 static volatile sig_atomic_t gs_sigint_caught = 0;
 static volatile sig_atomic_t gs_at_prompt = 0;
 
+enum { PM3LINE_UNKNOWN = PM3LINE_RIGHT + 1 };
+
+#ifdef _WIN32
+bool pm3line_key_mode(bool enable) {
+    (void)enable;
+    return true;
+}
+
+static int read_key_event(void) {
+    int c = _getch();
+    if (c != 0 && c != 0xe0)
+        return c;
+    switch (_getch()) {
+        case 72:
+            return PM3LINE_UP;
+        case 80:
+            return PM3LINE_DOWN;
+        case 75:
+            return PM3LINE_LEFT;
+        case 77:
+            return PM3LINE_RIGHT;
+        default:
+            return PM3LINE_UNKNOWN;
+    }
+}
+#else
+static struct termios gs_saved_termios, gs_key_termios;
+static volatile sig_atomic_t gs_key_mode;
+
+static bool apply_termios(const struct termios *settings) {
+    int rc;
+    do {
+        rc = tcsetattr(STDIN_FILENO, TCSANOW, settings);
+    } while (rc < 0 && errno == EINTR);
+    return rc == 0;
+}
+
+bool pm3line_key_mode(bool enable) {
+    if (!enable) {
+        if (gs_key_mode && !apply_termios(&gs_saved_termios))
+            return false;
+        gs_key_mode = 0;
+        return true;
+    }
+    if (gs_key_mode || tcgetattr(STDIN_FILENO, &gs_saved_termios) < 0)
+        return false;
+    gs_key_termios = gs_saved_termios;
+    gs_key_termios.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG | IEXTEN);
+    gs_key_termios.c_iflag &= ~(tcflag_t)IXON;
+    gs_key_termios.c_cc[VMIN] = 1;
+    gs_key_termios.c_cc[VTIME] = 0;
+    gs_key_mode = 1;
+    if (!apply_termios(&gs_key_termios)) {
+        gs_key_mode = 0;
+        return false;
+    }
+    return true;
+}
+
+// One byte, optionally with a 50 ms timeout for the tail of an escape
+// sequence. Returns -1 on timeout or EOF.
+static int read_key_byte(bool timed) {
+    while (!gs_sigint_caught) {
+        // SIGINT can reach another thread. Check the flag while idle.
+        fd_set fds;
+        FD_ZERO(&fds);
+        FD_SET(STDIN_FILENO, &fds);
+        struct timeval tv = {0, timed ? 50000 : 250000};
+        int rc = select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv);
+        if ((rc < 0 && errno == EINTR) || (rc == 0 && !timed))
+            continue;
+        if (rc <= 0)
+            return EOF;
+        unsigned char c;
+        ssize_t n = read(STDIN_FILENO, &c, 1);
+        if (n == 1)
+            return c;
+        if (n < 0 && errno == EINTR)
+            continue;
+        break;
+    }
+    return EOF;
+}
+
+static int read_key_event(void) {
+    int c = read_key_byte(false);
+    if (c != PM3LINE_ESC)
+        return c;
+    int prefix = read_key_byte(true);
+    if (prefix != '[' && prefix != 'O')
+        return c;
+    // Consume the whole sequence so e.g. Delete cannot select slot 3.
+    do {
+        c = read_key_byte(true);
+    } while (c >= 0x20 && c <= 0x3f);
+    switch (c) {
+        case 'A':
+            return PM3LINE_UP;
+        case 'B':
+            return PM3LINE_DOWN;
+        case 'C':
+            return PM3LINE_RIGHT;
+        case 'D':
+            return PM3LINE_LEFT;
+        default:
+            return PM3LINE_UNKNOWN;
+    }
+}
+#endif
+
+int pm3line_read_key(void) {
+    int key;
+    do {
+        key = read_key_event();
+    } while (key == PM3LINE_UNKNOWN);
+    if (key == 0x03 || key == 0x04)
+        return EOF;
+    return key == '\r' ? '\n' : key;
+}
+
 #  if defined(_WIN32)
 /*
 static bool WINAPI terminate_handler(DWORD t) {
@@ -143,6 +268,15 @@ static bool WINAPI terminate_handler(DWORD t) {
 static struct sigaction gs_old_sigint_action;
 static struct sigaction gs_old_sigtstp_action;
 static volatile sig_atomic_t gs_echo_ctrl_c = 0;
+
+static void restore_terminal(void) {
+    int saved_errno = errno;
+    if (gs_key_mode)
+        apply_termios(&gs_saved_termios);
+    fx_terminal_restore();
+    errno = saved_errno;
+}
+
 static void sigtstp_handler(int signum);
 static void sigint_handler(int signum) {
 
@@ -151,7 +285,7 @@ static void sigint_handler(int signum) {
             // Second CTRL-C. The graceful path did not take, restore the
             // default disposition and let this one through.
             if (gs_sigint_caught) {
-                fx_terminal_restore();
+                restore_terminal();
                 sigaction(SIGINT, &gs_old_sigint_action, NULL);
                 raise(SIGINT);
                 break;
@@ -194,7 +328,7 @@ static void sigtstp_handler(int signum) {
     int at_prompt = gs_at_prompt;
     (void) at_prompt;
 
-    fx_terminal_restore();
+    restore_terminal();
 
 #if defined(HAVE_READLINE)
     if (at_prompt) {
@@ -215,6 +349,8 @@ static void sigtstp_handler(int signum) {
     sigprocmask(SIG_SETMASK, &set, NULL);
 
     pm3line_claim_signals();
+    if (gs_key_mode)
+        apply_termios(&gs_key_termios);
     fx_terminal_resume();
 
 #if defined(HAVE_READLINE)
@@ -227,7 +363,7 @@ static void sigtstp_handler(int signum) {
 // Leave the terminal usable when the client is killed instead of quit
 static void sigfatal_handler(int signum) {
 
-    fx_terminal_restore();
+    restore_terminal();
 
 #if defined(HAVE_READLINE)
     if (gs_at_prompt) {
