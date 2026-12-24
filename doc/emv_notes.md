@@ -1,191 +1,195 @@
 # EMV commands
 <a id="top"></a>
 
-Notes on EMV works on Proxmark3
+Start with `emv reader --summary` for a quick read. Use `emv pse --summary` to see what the card advertises or `emv search -s` to try the applications in the client’s list.
 
-# Table of Contents
-- [EMV commands](#emv-commands)
-- [Table of Contents](#table-of-contents)
-    - [EMV Implemented parts](#emv-implemented-parts)
-    - [Working parts of qVSDC](#working-parts-of-qvsdc)
-    - [`not implemented` parts of EMV](#not-implemented-parts-of-emv)
-    - [Commands](#commands)
-    - [VISA(r) transactions](#visar-transactions)
-    - [Mastercard(r) transactions](#mastercardr-transactions)
-    - [all commands](#all-commands)
-    - [Useful links](#useful-links)
-    - [EMV kernels](#emv-kernels)
+## Table of Contents
 
+- [Read a card](#read-a-card)
+- [Find applications](#find-applications)
+- [Inspect an application](#inspect-an-application)
+- [Troubleshooting](#troubleshooting)
+- [Commands](#commands)
+- [EMV kernels](#emv-kernels)
+- [Useful links](#useful-links)
 
+### Read a card
 
-### EMV Implemented parts
-^[Top](#top)
+Place a contactless card on the HF antenna. At the Proxmark3 prompt, run `emv reader --summary`.
 
-- Get ATR|ATS
-- Get AID by PSE (`emv pse`)
-- Get AID by application list (`emv search`)
-- Select application (`emv select`)
-- Format PDOL (look at next part)
-- Execute GPO (`emv gpo` this step and format PDOL)
-- Get records from AFL (`emv readrec`)
-- Make SDA (check records from GPO)
-- Make DDA (`emv challenge` `emv intauth`)
-- Check PIN (`not implemented`)
-- Fill CDOL1 and CDOL2 (look at next part)
-- Execute AC1 (with CDA support) (`emv genac`)
-- Check ARQC (bank part) (`not implemented`)
-- Make ARPC (bank part) (`not implemented`)
-- Execute external authenticate (`not implemented`)
-- Execute AC2 (with CDA support) (`not implemented`)
-- Check ARQC cryptogram (`not implemented`)
-- Issuer scripts processing (`not implemented`)
+```text
+[+] Selected application: A0000000041010 - MASTERCARD
+[=] Processing options: template 77
+[+] Application records read: 3
+```
 
-### Working parts of qVSDC
-^[Top](#top)
+The summary reads the same records as `emv reader`. It shows the selected application identifier (AID), the label if available, the response template for GET PROCESSING OPTIONS (GPO) and the number of records read. The reader prefers the label from SELECT and falls back to the directory label.
 
-- Get ATR|ATS
-- Get AID by PSE (`emv pse`)
-- Get AID by application list (`emv search`)
-- Select application (`emv select`)
-- Format PDOL (look at next part)
-- Execute GPO (`emv gpo` this step and format PDOL)
-- Get records from AFL (`emv readrec`)
-- Make fDDA (`emv challenge` `emv intauth`)
-- External authenticate command (`not implemented`)
-- Issuer scripts processing (`not implemented`)
+Some applications return their data in GPO and omit the Application File Locator (AFL). A successful read can therefore end with these lines.
 
-### `not implemented` parts of EMV
-^[Top](#top)
+```text
+[+] Application data received in GPO
+[=] No separate records advertised
+```
 
-They can be implemented, but it needs to know issuer's card keys (usually 3DES) and now this parts can be tested only on special test cards.
+- For continuous reading, run `emv reader -@ --summary`. Press Enter to stop.
+- For an inserted card, use `emv reader --wired --details` with a supported smartcard interface. The default is T=0 (`--t0`). Use `-w --t1` for a T=1 card.
+
+**Before sharing output**, check for personal data. Plain reads, verbose output and APDU traces can include card numbers, names and track data. `--details` can also show the cardholder’s name. Use `--summary` or `--tags` on its own for a shorter report without those values.
+
+### Find applications
+
+| Command | What it does |
+| --- | --- |
+| `emv pse --summary` | Lists the AIDs, labels, priorities and kernel IDs advertised in the contactless directory (PPSE), when available. |
+| `emv pse -s` | Selects the PPSE by default and shows the response status. Add `-t` to decode the tag, length and value (TLV) fields. |
+| `emv pse -s1` | Selects the PSE directory. The summary option only works with PPSE. |
+| `emv search -s` | Tries the AIDs in the client’s list and shows the applications that accept SELECT. Add `-t` to decode their responses. |
+
+`emv reader` and `emv pse --summary` activate the card automatically. For plain `emv pse` and `emv search`, use `-s` to start a fresh contactless session. Without `-s`, these commands expect the field to be active. Use `-k` to keep it on for the next command.
+
+A directory entry alone does not guarantee that SELECT will succeed. To check a specific application, use its full AID and stop before GPO.
+
+```text
+emv reader --aid A0000000041010 --select-only
+```
+
+During automatic contactless selection, the reader tries PPSE applications in priority order. If none can be selected, it can fall back to PSE. When PSE succeeds after a PPSE application rejected SELECT, the warning shows both AIDs and the rejection status. Check the selected AID if two applications share a label.
+
+For registered data (9F0A), `emv pse --summary` decodes the directory entry and `emv reader --details` decodes the application SELECT response. These values can differ. Registered ID 0001 carries the EEA product category. [EMV Book B, §§3.3.1–3.3.3](https://www.emvco.com/specifications/book-b-entry-point-12/) · [Cards Standardisation Volume, Book 2, §3.2](https://www.europeanpaymentscouncil.eu/sites/default/files/KB/files/EPC020-08%20Book%202%20-%20Functional%20Requirements%20-%20SCS%20Volume%20v7.5.pdf#page=16)
+
+### Inspect an application
+
+These sample outputs show only the relevant lines. The fields and values depend on the card.
+
+#### Application details
+
+`emv reader --details` shows application settings, dates, capabilities, verification rules, record ranges and the data lists requested by the application. Add `--select-only` to inspect just the SELECT response.
+
+```text
+[=] --- Application
+[=] Label.......... Mastercard
+[=] Languages...... en
+[=] Issuer country. 826
+[=] Currency....... Pound Sterling (826)
+```
+
+After reading the application records, the reader requests any missing counters with GET DATA. A card may return some, all or none of these counters.
+
+```text
+[=] Application transaction counter (9F36): 51
+[=] Last online ATC (9F13): 18
+[=] Offline PIN tries remaining (9F17): 3
+```
+
+The PIN try counter shows how many offline PIN attempts remain. It does not predict how many payments can be made without a PIN. The cardholder verification method (CVM) table shows the rules supplied by the card. A range such as `4-8` groups identical consecutive rules. The terminal and issuer also influence whether a payment requires verification. [EMV Book 3, §§10.2, 10.5 and 10.6.3](https://www.emvco.com/specifications/book-3-application-specification-2/)
+
+#### Tag names and lengths
+
+`emv reader --tags` groups fields by SELECT, GPO and individual records. It omits raw field values. For GPO template 80, the reader separates the encoded response from the Application Interchange Profile (AIP) and AFL it decoded.
+
+```text
+[=] --- GPO tags
+[=]   Tag    | Bytes | Data object
+[=]   -------+-------+------------------------------
+[=]   80     |     6 | Response Message Template Format 1
+[=]   Decoded from template 80
+[=]   82     |     2 | Application Interchange Profile
+[=]   94     |     4 | Application File Locator (AFL)
+```
+
+#### Transaction log format
+
+`emv reader --log-format` checks the log entry (9F4D) in SELECT. If present, it requests the log format (9F4F) and stops before GPO without reading any transactions. Add `--details` to include the SELECT fields.
+
+```text
+[=] --- Transaction log format
+[=] SFI......... 11
+[=] Capacity.... 10 entries
+[=] Entry size.. 5 bytes
+[=]   Tag    | Bytes | Data object
+[=]   -------+-------+------------------------------
+[=]   9A     |     3 | Transaction Date
+[=]   5F2A   |     2 | Transaction Currency Code
+```
+
+Capacity is the number of log slots. It does not tell you how many are occupied. The AFL lists application records separately. If SELECT advertises no log, the command reports that and succeeds. The command returns an error if the card rejects the request or returns a malformed layout. [EMV Book 3, Annex D](https://www.emvco.com/specifications/book-3-application-specification-2/)
+
+#### Tracing and verbose output
+
+- `-a` (`--apdu`) prints raw APDU requests and responses, even with `--summary`.
+- `-v` (`--verbose`) prints APDUs, requests counters before GPO and tries to read the transaction log when advertised. It checks each record against the log format (9F4F), reports short records by number and skips them. It also separates Track 1 and Track 2 fields and labels issuer-defined data as discretionary. [EMV Book 3, Annex A](https://www.emvco.com/specifications/book-3-application-specification-2/)
+- `-v` cannot be combined with `--summary`, `--details`, `--tags` or `--log-format`. Use `-a` to trace a report.
+- `--select-only` stops before the log layout request, so it cannot be combined with `--log-format`.
+
+### Troubleshooting
+
+| Message or status | What it means |
+| --- | --- |
+| `Field currently inactive, cannot send an APDU` | Use `-s` on the command you want to run, or use `-k` on the preceding command to keep the field active. |
+| `6A81` at SELECT | The card returned “Function not supported” for that selection. Check which AID failed and whether the reader selected another application. |
+| `6985` at GPO | The application returned “Conditions of use not satisfied”. SELECT succeeded, but the application rejected the processing request. The status alone does not identify the reason. |
+| `Application search stopped without a status word` | The client did not receive a status word. Keep the card on the antenna and repeat the search. |
+| `Read stopped at SFI … record …` | The reader could not read an advertised record. The short file identifier (SFI) and record number locate the failure. |
+
+If GPO or a record contains a malformed date, country code, currency code or counter, `--details` identifies the response that supplied the field.
 
 ### Commands
+<a id="all-commands"></a>
 ^[Top](#top)
 
-All this commands are parts of command `emv exec`. 
-command `emv exec` executes EMV transaction. it have parameters:
-```
-    -j, --jload      Load transaction parameters from `emv/defparams.json` file.
-    --forceaid       Force search AID. Search AID instead of execute PPSE.
-    By default:      Transaction type - MSD
-    -v, --qvsdc      Transaction type - qVSDC or M/Chip.
-    -c, --qvsdccda   Transaction type - qVSDC or M/Chip plus CDA (SDAD generation).
-    -x, --vsdc       Transaction type - VSDC. 
-    -g, --acgpo      VISA. generate AC from GPO.
-    -w, --wired      Send data via contact (iso7816) interface. Contactless interface set by default.
-```
-It works for VISA(r) and Mastercard(r) transactions. It may work with other EMV payment system's card (and it works in general cases that is described in EMV).
+Run `emv help` to see the commands available with the connected hardware. Offline, the menu shows only commands that work without a reader. You can still use `emv <command> -h` for help, for example `emv reader -h`.
 
-### VISA(r) transactions
+- `emv test` runs the offline self-tests. Use `emv test -l` for the longer suite.
+- `emv scan` saves a card scan to JSON. It stops before writing the file if an advertised record is missing or a response cannot be exported. EMV padding is accepted. This also applies to `--extract` and `--merge`.
+- `emv roca` checks public keys for ROCA.
+- `emv exec -h` describes transaction options.
+
+<a id="emv-implemented-parts"></a>
+<a id="working-parts-of-qvsdc"></a>
+
+#### Reader and transaction support
+
+`emv reader` selects an application, supplies the fields requested in the card’s Processing Options Data Object List (PDOL), sends GPO and reads the advertised records. The individual commands include `emv select`, `emv gpo` and `emv readrec`.
+
+The transaction commands also support offline data authentication (SDA, DDA and CDA), including fast DDA when the card supplies signed data in GPO. The client can format the Card Risk Management Data Object Lists (CDOL1 and CDOL2) and request the first application cryptogram. These steps are separate from `emv reader`.
+
+<a id="not-implemented-parts-of-emv"></a>
+
+The EMV transaction flow does not perform PIN verification, online issuer authorisation, external authentication, a second GENERATE AC or issuer script processing.
+
+### EMV kernels
+<a id="visar-transactions"></a>
+<a id="mastercardr-transactions"></a>
 ^[Top](#top)
 
-MSD - Magnetic Stripe mode
-VSDC - contact transaction
-qVSDC - contactless transaction
+A kernel defines how a terminal processes a contactless application. The reader uses the PPSE entry to choose field names and interpret the card’s capabilities. It recognises Kernel 2 (Mastercard) and Kernel 3 (Visa). If the kernel ID is absent or zero, the reader checks the AID. For other advertised kernels, the reader shows the kernel ID and uses generic field names.
 
-### Mastercard(r) transactions
-^[Top](#top)
+- For Visa Kernel 3, `--details` decodes the AIP and the Card Transaction Qualifiers (CTQ, 9F6C) returned in GPO.
+- For Mastercard Kernel 2, `--details` uses the data list to distinguish fields such as DS Requested Operator ID (9F5C) in the PDOL and Merchant Custom Data (9F7C) in CDOL1.
 
-MSD - Magnetic Stripe mode
-M/Chip - contact and contactless transaction
+#### GPO retries
 
-Different cards have different modes on/of and different behavior in them. So needs to check card in all this modes.
-MSD - compatibility mode. Now it work always. But it less secure and in near future it will be slowly) disabled.
+The client’s transaction profiles include qVSDC for contactless Visa and M/Chip for Mastercard. VSDC is the Visa contact profile. MSD is a legacy magnetic stripe profile.
 
-### all commands
-^[Top](#top)
+For Visa Kernel 3 the reader tries qVSDC first. During automatic selection, a GPO rejection with `6985` moves on to the next eligible application, if any. With `--aid`, the reader stays on the requested application and can try MSD and VSDC after rejections.
 
-```
------------      ----------------------- general -----------------------
-help             This help
-list             List ISO7816 history
-test             Perform EMV self tests
------------      ---------------------- operations ---------------------
-challenge        Generate challenge
-exec             Executes EMV contactless transaction
-genac            Generate ApplicationCryptogram
-gpo              Execute GetProcessingOptions
-intauth          Internal authentication
-pse              Select a payment directory or list its contactless applications
-reader           Read an application on a card
-readrec          Read files from card
-roca             Extract public keys and run ROCA test
-scan             Scan EMV card and save it contents to json file for emulator
-search           Find applications using the client's list of AIDs
-select           Select applet
-```
-
-All main commands are parts of EMV specification. Commands than not described there:
-
-`emv pse --summary` activates the card and lists the AIDs, labels, priorities and kernel IDs advertised in the PPSE. You cannot use `--summary` with the PSE (`-1`).
-
-`emv search -s` activates the card and lists the applications that accept SELECT. It retries the same AID once after a timeout, a card exchange error or a short reply. If the card rejects SELECT, the search continues with the next AID.
-
-For contactless reads, `emv reader` tries PPSE applications in priority order. If none can be selected, it can fall back to the PSE. When that succeeds after a rejected SELECT, the warning shows both AIDs and the rejection status.
-
-`emv reader --aid A0000000041010 --select-only` selects the specified AID and stops before GET PROCESSING OPTIONS (GPO). Omit `--select-only` to continue reading that application.
-
-For Visa Kernel 3, `emv reader` tries qVSDC first. If GPO returns `6985` during automatic selection, the reader tries the next eligible application. With `--aid` it stays on the requested application and can try other profiles if the card requests TTQ (`9F66`).
-
-`emv reader` reports GPO failures and identifies missing records by SFI and record number. `No separate records advertised` means the Application File Locator (AFL) is empty or missing.
-
-`emv reader --summary` reads the same records as a normal read and shows the selected AID, label, GPO template and record count.
-
-`emv reader --details` shows application settings, counters, verification rules and requested fields. After reading the records, it requests any missing counters with GET DATA. Add `--select-only` to show just the SELECT response. The report can include the cardholder’s name.
-
-`emv reader --tags` lists tag names and lengths for SELECT, GPO and each record without printing the field values. For GPO template `80` it also lists the decoded AIP and AFL.
-
-`emv reader --log-format` requests the log format (`9F4F`) if SELECT advertises a log (`9F4D`). It stops before GPO without reading any transactions. Add `--details` to include the SELECT fields. `--log-format` cannot be combined with `--select-only`.
-
-`emv reader -a` prints raw APDUs without the extra reads that `-v` makes. APDU traces can include personal card data even with `--summary`.
-
-`-v` cannot be combined with `--summary`, `--details`, `--tags` or `--log-format`.
-
-`emv reader` strips the trailing `F` from odd-length PANs. Use `-v` to see the individual Track 1 and Track 2 fields.
-
-`emv reader -v` checks each transaction log record against the log format (`9F4F`). If a record is too short, the reader reports its number and skips it.
-
-`emv scan` saves the records to JSON with or without TLV decoding. It accepts padding between TLV fields. If a record is missing or a response cannot be exported, the scan stops before writing the file, including with `--extract` and `--merge`.
-
-`emv roca` - extract public keys from cards (part of `emv scan`)
-
-`emv test` runs the offline parser and crypto tests, including checks for TLV encoding and DOL formatting. Add `-l` to run the longer tests as well.
+When a contactless `--aid` read needs directory data, the reader retries the PPSE lookup once on a timeout, a card exchange error or a short response (error 200). If it cannot identify the kernel, it reports this and uses the legacy order (MSD, VSDC, qVSDC). It only retries different profiles when the card requests Terminal Transaction Qualifiers (TTQ, 9F66). Otherwise the requests would be identical.
 
 ### Useful links
 ^[Top](#top)
 
-EMV specifications
-http://www.emvco.com/specifications.aspx?id=155
+EMVCo specifications used by the reader
 
-Excelent explanation of EMV
-http://www.openscdp.org/scripts/emv/index.html
+- [Book 1](https://www.emvco.com/specifications/book-1-application-independent-icc-to-terminal-interface-requirements-2/) covers the contact interface and application selection.
+- [Book 2](https://www.emvco.com/specifications/book-2-security-and-key-management-2/) covers certificate and offline authentication checks.
+- [Book 3](https://www.emvco.com/specifications/book-3-application-specification-2/) covers the application commands, data elements, and encoding.
+- [Contactless Book B](https://www.emvco.com/specifications/book-b-entry-point-12/) covers entry point and application selection for contactless.
 
-Fully working terminal written in Ruby.
-https://code.google.com/p/ruby-pboc2-lib/source/browse/trunk/lib/pboc.rb
+Other references
 
-EMV kernel written in C++
-https://github.com/ntufar/EMV/tree/master/EMV_Library
-
-C EMV library (part of this library uses proxmark)
-https://github.com/lumag/emv-tools
-
-Resources (keys, country codes, etc):
-https://github.com/binaryfoo/emv-bertlv/tree/master/src/main/resources
-
-### EMV kernels
-^[Top](#top)
-
-POS terminal checks card and selects one of EMV kernels and launches it for EMV transaction. Different kernels have different rules to make EMV transaction.
-
-This list from:
-
-EMVco Architecture and General Requirement V2.4 volume A.
-EMVco Entry Point specification V2.4 volume B
-
-- EMVco C-1 Kernel 1 V2.4 for some cards with JCB AIDs and some cards with Visa AIDs
-- EMVco C-2 Kernel 2 V2.4 for MasterCards AIDs
-- EMVco C-3 Kernel 3 V2.4 for Visa AIDs
-- EMVco C-4 Kernel 4 V2.4 for American Express AIDs
-- EMVco C-5 Kernel 5 V2.4 for JCB AIDs
-- EMVco C-6 Kernel 6 V2.4 for Discover AIDs
-- EMVco C-7 Kernel 7 V2.4 for UnionPay AIDs
+- [OpenSCDP EMV tutorial](http://www.openscdp.org/scripts/emv/index.html)
+- [Ruby PBOC library](https://code.google.com/p/ruby-pboc2-lib/source/browse/trunk/lib/pboc.rb)
+- [C++ EMV library](https://github.com/ntufar/EMV/tree/master/EMV_Library)
+- [C EMV tools](https://github.com/lumag/emv-tools)
+- [EMV data tables](https://github.com/binaryfoo/emv-bertlv/tree/master/src/main/resources)
